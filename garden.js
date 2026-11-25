@@ -17,6 +17,7 @@ import * as Day from './day.js';   /* 种子、花位、换天 */
 import * as Hy from './hybrid.js';
 import * as VB from './vasebook.js';   /* 花谱的库：长按一盆收回花谱或者卖掉 */   /* 杂交：两盆挨着过一夜冒苗 */
 import { buildFarHills } from './hills.js';   /* 远山 */
+import * as WF from './winterflora.js';   /* 冬天三样花（水仙、梅、山茶）在地里的样子，不再套雏菊、攒球、包心 */
 import { hang } from './hang.js';   /* 你的果树果子都悬着。小镇画完整株，这边给果子补枝补果柄（hang.js） */
 
 /* 量 init 每一步花多久 */
@@ -358,7 +359,8 @@ function makeClump(b) {
   let k = b.seed * 9301 + 7; const r = () => ((k = (k * 9301 + 49297) % 233280) / 233280);
   const R0 = .16 + .045 * Math.sqrt(b.n);
   const add = (geo, c, x, y, z, sc) => { const m = new THREE.Mesh(geo, mat(c)); m.position.set(x, y, z); m.scale.setScalar(sc); m.rotation.y = r() * 6; g.add(m); };
-  for (let i = 0; i < b.n; i++) {
+  if (WF.has(sp.kind)) WF.clump(g, sp.kind, b.n, R0, r);   /* 冬天三样自己画，株数比别的花少，留空 */
+  else for (let i = 0; i < b.n; i++) {
     const a = r() * 6.28, rr = Math.sqrt(r()) * R0, x = Math.cos(a) * rr, z = Math.sin(a) * rr, c = sp.c[Math.floor(r() * sp.c.length)];
     if (sp.kind !== 'ground' && sp.kind !== 'mound') add(P.leaf, r() < .5 ? G.leaf : G.leafD, x, .05, z, .6 + r() * .4);
     const f = forms()[sp.kind], sc = (.9 + r() * .4) * f.w, ry = r() * 6.28;
@@ -505,8 +507,8 @@ function addHybridSp() {
 function addSeasonalSp() {
   for (const s of Object.values(Hy.SPECIES)) {
     if (!s.season || PLANT_SP.some((x) => x.id === s.id)) continue;
-    let kind = 'cosmos'; if (s.season !== 'autumn') try { const P = Hy.paramsOf(s.genes); kind = P.cluster ? 'mound' : P.dbl ? (P.scale > 1.2 ? 'peony' : 'rose') : P.n >= 7 ? 'daisy' : 'cosmos'; } catch (e) {}   /* 秋晃晃照旧；冬天的梅攒成团、山茶重瓣 */
-    PLANT_SP.push({ id: s.id, zh: s.zh, c: [s.c], kind, seasonal: true });
+    let kind = 'cosmos'; if (WF.has(s.id)) kind = s.id; else if (s.season !== 'autumn') try { const P = Hy.paramsOf(s.genes); kind = P.cluster ? 'mound' : P.dbl ? (P.scale > 1.2 ? 'peony' : 'rose') : P.n >= 7 ? 'daisy' : 'cosmos'; } catch (e) {}   /* 秋晃晃照旧；冬天三样各有各的画法（winterflora.js） */
+    PLANT_SP.push({ id: s.id, zh: s.zh, c: [WF.CHIP[s.id] || s.c], kind, seasonal: true });
   }
   /* 送的花（hybrid.js 里带 gift 的）：口袋里有它的种子才出现在种花面板里，颜色取渐变的头一个 */
   let planted = []; try { planted = (JSON.parse(localStorage.getItem('diarytown_beds') || '[]') || []).map((b) => b.sp); } catch (e) {}   /* 种子用完了，已经种下的那几丛照样认得 */

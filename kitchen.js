@@ -195,10 +195,24 @@ function kitchen([THREE, { OrbitControls }, L, L2, M, F, AU], picked) {
     document.querySelectorAll('#forms button').forEach((b) => b.classList.toggle('on', b.dataset.f === form));
     dirty = true;
   }
+  /* 撤回：每一步（加一块、挪、转、扔、清空、换做法）之前拍一张盘面，撤回就摆回上一张，最多记 40 步 */
+  const hist = [];
+  const shot = () => ({ form, ps: pieces.map((p) => ({ k: p.userData.piece, x: p.position.x, y: p.position.y, z: p.position.z, r: p.rotation.y, s: p.userData.seed })) });
+  const undoBtn = $('undo');
+  const syncUndo = () => { if (undoBtn) undoBtn.disabled = !hist.length; };
+  const remember = (st) => { hist.push(st || shot()); if (hist.length > 40) hist.shift(); syncUndo(); };
+  function restore(st) {
+    pieces.forEach((p) => group.remove(p)); pieces = [];
+    if (st.form !== form) { form = st.form; rebuild(); }
+    st.ps.forEach((q) => { const p = addPiece(q.k, q.x, q.z, q.r, q.s); p.position.y = q.y; p.updateMatrixWorld(true); });
+    dirty = true; syncUndo();
+  }
+  if (undoBtn) undoBtn.onclick = () => { const st = hist.pop(); if (st) restore(st); else toast('没有能撤的了'); syncUndo(); };
+  syncUndo();
   $('forms').innerHTML = FORM_LIST.map((f) => '<button data-f="' + f + '">' + F.FORMS[f][0] + '</button>').join('');
-  $('forms').onclick = (e) => { const b = e.target.closest('button'); if (b) { form = b.dataset.f; rebuild(); } };
-  $('pieces').onclick = (e) => { const b = e.target.closest('button'); if (b) addPiece(b.dataset.k); };
-  $('clear').onclick = () => { pieces.forEach((p) => group.remove(p)); pieces = []; dirty = true; };
+  $('forms').onclick = (e) => { const b = e.target.closest('button'); if (b && b.dataset.f !== form) { remember(); form = b.dataset.f; rebuild(); } };
+  $('pieces').onclick = (e) => { const b = e.target.closest('button'); if (b) { remember(); addPiece(b.dataset.k); } };
+  $('clear').onclick = () => { if (!pieces.length) return; remember(); pieces.forEach((p) => group.remove(p)); pieces = []; dirty = true; };
 
   /* 点一下拿起来：不挪就原地转 45°；拖着沿盘面和别的块走；拖出盘外松手就扔（暮园原样） */
   const ray = new THREE.Raycaster(), ndc = new THREE.Vector2(), plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hit = new THREE.Vector3();
@@ -213,10 +227,20 @@ function kitchen([THREE, { OrbitControls }, L, L2, M, F, AU], picked) {
   };
   cv.addEventListener('pointerdown', (e) => {
     toNdc(e); ray.setFromCamera(ndc, cam);
-    const hs = ray.intersectObjects(pieces, true); if (!hs.length) return;
-    let o = hs[0].object; while (o && !o.userData.piece) o = o.parent;
+    const hs = ray.intersectObjects(pieces, true);
+    let o = hs.length ? hs[0].object : null; while (o && !o.userData.piece) o = o.parent;
+    /* 薄的小块（烤茄块这种）指头盖不准：没点中就找屏幕上离指头 34px 以内最近的一块 */
+    if (!o) {
+      const r = cv.getBoundingClientRect(), v = new THREE.Vector3(), box = new THREE.Box3();
+      let best = 34;
+      for (const p of pieces) {
+        box.setFromObject(p).getCenter(v).project(cam);
+        const d = Math.hypot((v.x + 1) / 2 * r.width + r.left - e.clientX, (1 - v.y) / 2 * r.height + r.top - e.clientY);
+        if (d < best) { best = d; o = p; }
+      }
+    }
     if (!o) return;
-    drag = { o, x0: e.clientX, y0: e.clientY, moved: false, over: true };
+    drag = { o, x0: e.clientX, y0: e.clientY, moved: false, over: true, before: shot() };
     ctl.enabled = false; plane.constant = -o.position.y; cv.setPointerCapture(e.pointerId);
     o.position.y += .08; dirty = true;
   });
@@ -232,7 +256,7 @@ function kitchen([THREE, { OrbitControls }, L, L2, M, F, AU], picked) {
   });
   const up = () => {
     if (!drag) return;
-    const o = drag.o;
+    const o = drag.o; remember(drag.before);
     if (!drag.moved) { o.rotation.y += Math.PI / 4; o.position.y -= .08; }
     else if (!drag.over && outside(o.position.x, o.position.z)) { group.remove(o); pieces = pieces.filter((p) => p !== o); toast('扔掉了一块'); }
     else { const y = surfaceY(o.position.x, o.position.z, o); o.position.y = y ?? o.position.y - .08; }
