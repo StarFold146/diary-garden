@@ -1,0 +1,45 @@
+:root{
+  --wall:#f3ebdd; --table:#6a3d24; --ink:#4b4248; --mute:#8a7e75; --line:#ddd3c7;
+  --card:#f7f3ee; --btn:#4b4248; --btnInk:#f7f3ee;
+}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--wall);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;overscroll-behavior:none}
+#cv{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;display:block;touch-action:none}
+
+#panel{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+  background:rgba(28,22,18,.45);padding:16px;box-sizing:border-box}
+#panel[hidden]{display:none}
+#card{width:min(300px,100%);background:var(--card);border-radius:14px;padding:26px 22px 20px;box-sizing:border-box;
+  box-shadow:0 10px 30px rgba(75,66,72,.12);animation:in .22s ease-out}
+@keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+#card h1{margin:0 0 4px;font-size:22px;font-weight:600;letter-spacing:.12em}
+#card h2{margin:0 0 14px;font-size:17px;font-weight:600;letter-spacing:.06em}
+#card .sub{margin:0 0 20px;font-size:13px;color:var(--mute);line-height:1.7}
+#card .rows{margin:0 0 18px;padding:0;list-style:none}
+#card .rows li{display:flex;justify-content:space-between;align-items:baseline;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px}
+#card .rows li:last-child{border-bottom:0}
+#card .rows b{font-size:16px;font-weight:600}
+#card .rows .big b{font-size:20px}
+#card .btns{display:flex;gap:10px;margin-top:6px}
+#card button{flex:1;min-height:46px;border-radius:10px;border:0;font:inherit;font-size:15px;cursor:pointer;
+  background:var(--btn);color:var(--btnInk);letter-spacing:.06em}
+#card button.ghost{background:transparent;color:var(--ink);border:1px solid var(--line)}
+#card button:active{transform:translateY(1px)}
+#card button[disabled]{opacity:.4}
+#card .shop{margin:0 0 14px;padding:0;list-style:none}
+#card .shop li{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
+#card .shop li:last-child{border-bottom:0}
+#card .shop .t{flex:1;min-width:0}
+#card .shop .n{font-size:14px}
+#card .shop .d{font-size:12px;color:var(--mute);margin-top:2px}
+#card .shop button{flex:0 0 auto;min-height:38px;min-width:64px;font-size:13px;padding:0 10px}
+#card .purse{font-size:13px;color:var(--mute);margin:-6px 0 12px}
+#card .reset{display:block;margin:14px auto 0;background:none;border:0;color:var(--mute);font-size:12px;min-height:32px;flex:none}
+
+/* 选今天开哪家 */
+#card .pick{display:flex;gap:8px;margin:4px 0 14px}
+#card .pick button{flex:1;min-height:52px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--ink);font-size:14px;letter-spacing:.04em;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px}
+#card .pick button small{font-size:11px;color:var(--mute);letter-spacing:0}
+#card .pick button.on{background:var(--btn);color:var(--btnInk);border-color:var(--btn)}
+#card .pick button.on small{color:rgba(247,243,238,.75)}

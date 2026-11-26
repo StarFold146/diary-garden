@@ -1,0 +1,771 @@
+// 小摊第二版：规则照第一版，画面换成固定机位拍好的透明图（sprites/），客人换成像素小动物。
+'use strict';
+import { PanGL, newEgg, labelOf, drawEggIcon, sstep } from './egg.js';
+import { rr, drawCrab, drawSmoke } from './art.js';
+import { animalSprite, KINDS, ANIMAL } from './animals.js';
+import { createShop2, SHOP2_NAME } from './shop2.js';
+
+/* ---------- 可调的数（规则和第一版一样） ---------- */
+const DAY_LEN = 150, COOK_SPEED = 1.6, SIDE_OK = 6.5, SIDE_BURN = 20;
+const PRESS_TIME = 0.6, FILL_TIME = 2.4;
+// 客人那一截的排法：屏幕矮（iPhone Safari 带地址栏）时单子卡竖在动物右边；屏幕高时卡片挪到头顶，动物放大，占掉上面那截墙
+let CL = { stack: false, ap: 5, cardW: 33, cardMax: 110, dx: 0, top: 38 };
+// 挡线：后排炉子和锅在屏幕上最高到哪儿，动物胸口和单子卡底都放在这条线上面，不被锅挡、不压锅
+let OCC = 0;
+function custLayout() {
+  if (!OCC) OCC = Math.min(...(isS2() ? S2.occIds : ['stove_l', 'pan1_l', 'pan2', 'warm']).map(id => SP[id] ? SP[id].sy : 1e9), AN.backEdgeY);
+  const top = (SAFE_T - OY) / S + 38, avail = OCC - top;
+  if (avail >= 200) { const ap = Math.max(5, Math.min(6, (avail - 110) / 14)); CL = { stack: true, ap, cardW: 44, cardMax: Math.min(150, avail - 14 * ap - 10), dx: 22, top }; }
+  else CL = { stack: false, ap: 5, cardW: 33, cardMax: Math.min(110, avail - 4), dx: 0, top };
+}
+const SNEAK_TIME = 3.8;       // 逃单的从起身到走出屏幕至少这么久
+const SAVE_KEY = 'stall.save.v2';
+const W = 390, H = 740;   // 第六版设计尺寸：iPhone Safari 底部有地址栏时也能铺满
+const SPOTS = [50, 145, 240, 335];          // 四个客人的位置（中线）；动物在左、单子卡在右
+const C = { wall: '#f3ebdd', side: '#7a4a2c', below: '#6a3d24', hud: '#4b4248', ink: '#4b4248', mute: '#8a7e75', ok: '#8fa585', warn: '#cfa65f', bad: '#bf7b70', card: '#fbf8f3', cardLine: '#e4dacd' };
+
+// 锅从小锅起步：中锅两个位置，大锅四个位置；第二口锅排在大锅后面、最贵
+const SHOP = [
+  { k: 'panM', name: '换中锅', desc: '锅里能放两样', price: 80 },
+  { k: 'panL', name: '换大锅', desc: '锅里能放四样', price: 200, need: 'panM', needName: '中锅' },
+  { k: 'warm', name: '保温位', desc: '锅边那两个盘子能放煎好的东西，不会糊', price: 100 },
+  { k: 'choco', name: '巧克力口味', desc: '冰淇淋多一种，客人多给点', price: 90 },
+  { k: 'fastdrink', name: '快一点的饮料机', desc: '接一杯只要一半时间', price: 70 },
+  { k: 'pan2', name: '第二口锅', desc: '旁边再开一口小锅，多两个位置', price: 320, need: 'panL', needName: '大锅' },
+];
+const PRICE = { egg: 3, bacon: 4, sausage: 4, drink: 3, sushi: 5 };
+const SLOTS1_BY = { s: [[0, 0]], m: [[-0.5, 0.05], [0.5, -0.05]], l: [[-0.45, 0.42], [0.45, 0.42], [-0.45, -0.42], [0.45, -0.42]] }, SLOTS2 = [[-0.5, 0.26], [0.5, -0.26]];
+const panSize = () => has('panL') ? 'l' : has('panM') ? 'm' : 's';
+
+/* ---------- 读图 ---------- */
+const qs = new URLSearchParams(location.search);
+// 两家店各一套拍好的图；当前开哪家，SP/AN/IMG 就指向哪家的
+let SP = null, AN = null, IMG = {};
+const SETS = {};
+async function loadSet(n, json, dir) {
+  const meta = await (await fetch(json)).json(), img = {};
+  await Promise.all(Object.keys(meta.sprites).map(id => new Promise(res => { const im = new Image(); im.onload = res; im.onerror = res; im.src = `${dir}/${id}.png`; img[id] = im; })));
+  SETS[n] = { sp: meta.sprites, an: meta.anchors, img };
+}
+async function loadSprites() { await loadSet(1, 'sprites.json', 'sprites'); await loadSet(2, 'sprites2.json', 'sprites2'); useSet(G.shop); }
+function useSet(n) { const st = SETS[n] || SETS[1]; SP = st.sp; AN = st.an; IMG = st.img; OCC = 0; }
+
+/* ---------- 存档 ---------- */
+// 存档：钱包共用；两家店各记自己的天数和升级。老存档（只有 day/owned）算作第一家的
+const SHOP_NAME = { 1: '西式早餐店', 2: SHOP2_NAME };
+const UNLOCK2_PRICE = 400;
+function load() {
+  let s = null;
+  try { if (qs.get('reset') === '1') localStorage.removeItem(SAVE_KEY); s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch (e) { s = null; }
+  if (!s || typeof s !== 'object') s = {};
+  const shopData = d => ({ day: (d && d.day | 0) || 1, owned: d && d.owned && typeof d.owned === 'object' ? d.owned : {} });
+  const s1 = s.s1 ? shopData(s.s1) : shopData(s), s2 = shopData(s.s2);
+  const shop = s.shop === 2 && s.unlocked2 ? 2 : 1, cur = shop === 2 ? s2 : s1;
+  return { coins: s.coins | 0, unlocked2: !!s.unlocked2, shop, s1, s2, day: cur.day, owned: cur.owned };
+}
+function save() {
+  const cur = G.shop === 2 ? G.s2 : G.s1; cur.day = G.day; cur.owned = G.owned;
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ coins: G.coins, unlocked2: G.unlocked2, shop: G.shop, s1: G.s1, s2: G.s2 })); } catch (e) {}
+}
+function switchShop(n) {
+  if (n === 2 && !G.unlocked2) return;
+  const cur = G.shop === 2 ? G.s2 : G.s1; cur.day = G.day; cur.owned = G.owned;
+  G.shop = n; const nx = n === 2 ? G.s2 : G.s1; G.day = nx.day; G.owned = nx.owned;
+  if (SETS[1]) useSet(n);
+  save();
+}
+const G = Object.assign(load(), {
+  screen: 'loading', t: 0, dayLen: +qs.get('dayLen') || DAY_LEN, closing: false, endT: 0,
+  customers: [], spawnT: 1.2, nextId: 1,
+  pans: [{ slots: [null, null, null, null], toss: 0 }, { slots: [null, null], toss: 0 }],
+  warm: [null, null], burger: [], sushi: null, ice: null, drinks: [null, null, null],
+  stats: null, fx: [], drag: null, clock: 0, pressing: false,
+});
+if (qs.get('shop') === '2') { G.unlocked2 = true; G.shop = 2; G.day = G.s2.day; G.owned = G.s2.owned; }
+if (qs.get('day')) G.day = Math.max(1, +qs.get('day') | 0);
+const has = k => !!G.owned[k];
+const isS2 = () => G.shop === 2;
+let S2 = null;   // 第二家店的台子，等画图的小工具都定义好了再建（见文件末尾）
+
+/* ---------- 随机、单子（第一版原样） ---------- */
+const rnd = Math.random, pick = a => a[Math.floor(rnd() * a.length)], rint = (a, b) => a + Math.floor(rnd() * (b - a + 1));
+function shuffle(a) { a = a.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
+function flavors() { return ['vanilla', 'strawberry', 'matcha'].concat(has('choco') ? ['choco'] : []); }
+function genItem(day) {
+  const pool = ['egg', 'bacon', 'drink', 'ice', 'sushi', 'burger'];
+  if (day >= 2) pool.push('sausage', 'burger');
+  const t = pick(pool);
+  if (t === 'burger') { const k = day <= 1 ? 0 : day === 2 ? rint(0, 1) : rint(1, 3);
+    return { t, layers: ['bun', ...shuffle(['patty'].concat(shuffle(['cheese', 'lettuce', 'tomato']).slice(0, k))), 'bun'] }; }
+  if (t === 'ice') { const n = day <= 1 ? 1 : day === 2 ? rint(1, 2) : rint(1, 3); const fl = flavors(), sc = [];
+    for (let i = 0; i < n; i++) sc.push(pick(fl)); if (has('choco') && rnd() < .3) sc[rint(0, n - 1)] = 'choco';
+    return { t, cont: pick(['cup', 'cone']), scoops: sc }; }
+  if (t === 'sushi') return { t, top: pick(['salmon', 'tamago', 'shrimp']) };
+  if (t === 'drink') return { t, kind: pick(['lemon', 'tea', 'soda']) };
+  return { t };
+}
+function genOrder(day, crab) {
+  if (isS2()) return S2.genOrder(day, crab);
+  if (crab) return Array.from({ length: day >= 2 && rnd() < .4 ? 2 : 1 }, () => ({ t: 'egg' }));
+  const maxN = day <= 1 ? 1 : day === 2 ? 2 : 3;
+  let n = 1; if (maxN >= 2 && rnd() < .5) n = 2; if (maxN >= 3 && n === 2 && rnd() < .45) n = 3;
+  return Array.from({ length: n }, () => genItem(day));
+}
+function priceOf(f) {
+  if (isS2()) return S2.priceOf(f);
+  if (f.t === 'burger') return 3 + (f.layers.length - 2) * 2;
+  if (f.t === 'ice') return 2 + f.scoops.length * 2 + f.scoops.filter(s => s === 'choco').length;
+  return PRICE[f.t] || 3;
+}
+function timeOf(f) {
+  if (isS2()) return S2.timeOf(f);
+  if (f.t === 'burger') return 12 + (f.layers.length - 2) * 4;
+  if (f.t === 'ice') return 5 + f.scoops.length * 3;
+  return { egg: 13, bacon: 15, sausage: 15, drink: 7, sushi: 10 }[f.t] || 10;
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+function matches(o, f) {
+  if (isS2()) return S2.matches(o, f);
+  if (o.t !== f.t) return false;
+  if (o.t === 'burger') return same(o.layers, f.layers);
+  if (o.t === 'ice') return o.cont === f.cont && same(o.scoops, f.scoops);
+  if (o.t === 'sushi') return o.top === f.top;
+  if (o.t === 'drink') return o.kind === f.kind;
+  return true;
+}
+
+/* ---------- 锅 ---------- */
+const sideQ = t => t < SIDE_OK ? 'raw' : t < SIDE_BURN ? 'ok' : 'burnt';
+function statusOf(it) {
+  if (it.kind === 'egg') { const l = labelOf(it); return l === '没熟' ? 'raw' : l === '糊了' ? 'burnt' : 'ok'; }
+  const a = sideQ(it.tA), b = sideQ(it.tB);
+  if (a === 'burnt' || b === 'burnt') return 'burnt';
+  if (a === 'raw' || b === 'raw') return 'raw';
+  return 'ok';
+}
+function rawWhy(it) {
+  if (it.kind === 'egg') return '蛋还没熟';
+  const a = sideQ(it.tA), b = sideQ(it.tB);
+  if (a === 'raw' && b === 'raw') return '还生着';
+  return '另一面还生，点它翻个面';
+}
+const faceV = t => t < SIDE_OK ? t / SIDE_OK : t < SIDE_BURN * .7 ? 1 : 1 + sstep(SIDE_BURN * .7, SIDE_BURN, t);
+function nearBurn(it) { const hi = Math.max(it.tA, it.tB); return it.kind === 'egg' ? sstep(19, 24, hi) : sstep(SIDE_BURN * .72, SIDE_BURN, hi); }
+const panOn = i => i === 0 || has('pan2');
+const needsPan = f => isS2() ? S2.fryNeed(f) : f.t === 'egg' || f.t === 'bacon' || f.t === 'sausage' || f.t === 'burger';
+const panCap = () => isS2() ? S2.busyCap() : SLOTS1_BY[panSize()].length + (has('pan2') ? 2 : 0);
+const panBusy = () => G.customers.filter(c => c.state === 'wait' || c.state === 'enter').reduce((n, c) => n + c.order.filter(needsPan).length, 0);
+const panA = i => i === 0 ? AN.pan1By[panSize()] : AN.pan2;
+const slotA = (pi, si) => (pi === 0 ? AN.pan1By[panSize()].slots : AN.slots2)[si];
+function itemXY(pi, si) {
+  const it = G.pans[pi].slots[si];
+  if (it && it.kind === 'egg') { const p = panA(pi); return [p.cx + it.x * p.rx, p.cy - it.y * p.ry]; }
+  return slotA(pi, si).p;
+}
+function addToPan(kind) {
+  for (let pi = 0; pi < 2; pi++) {
+    if (!panOn(pi)) continue;
+    const sl = G.pans[pi].slots, S = pi === 0 ? SLOTS1_BY[panSize()] : SLOTS2;
+    for (let si = 0; si < sl.length; si++) if (!sl[si]) {
+      sl[si] = kind === 'egg' ? Object.assign(newEgg(S[si][0], S[si][1], panA(pi).es), { kind }) : { kind, tA: 0, tB: 0, down: 'A' };
+      sl[si].flip = 0; return true;
+    }
+  }
+  return false;
+}
+function flipItem(it) { it.down = it.down === 'A' ? 'B' : 'A'; it.flip = .22; }
+
+/* ---------- 客人 ---------- */
+function freeSpot() {
+  const used = new Set(G.customers.filter(c => c.spot != null).map(c => c.spot));
+  const free = SPOTS.map((_, i) => i).filter(i => !used.has(i));
+  return free.length ? pick(free) : null;
+}
+function newLook() { const kind = pick(Object.keys(KINDS)); return { kind, pal: pick(KINDS[kind]) }; }
+function spawn(opt = {}) {
+  const spot = opt.spot != null ? opt.spot : freeSpot();
+  if (spot == null) return null;
+  // 锅小的时候别一下来太多要用锅的单：在等的要锅的东西已经塞满锅了，新客人就点别的
+  const busy = panBusy() >= panCap();
+  const crab = opt.crab != null ? opt.crab : !busy && rnd() < .09;
+  const thief = !crab && (opt.thief != null ? opt.thief : G.day >= 2 && rnd() < .18);
+  let order = opt.order || genOrder(G.day, crab);
+  if (!opt.order && !crab) for (let k = 0; k < 12 && panBusy() + order.filter(needsPan).length > panCap() + (panCap() > 1 ? 1 : 0); k++) order = genOrder(G.day, false);
+  const dayK = Math.max(.72, 1 - .04 * (G.day - 1));
+  const pat = (18 + order.reduce((s, f) => s + timeOf(f), 0)) * dayK * (crab ? 1.15 : 1);
+  const c = { id: G.nextId++, crab, thief, look: crab ? null : newLook(), spot, x: W + 40, tx: SPOTS[spot] - 22,
+    state: 'enter', order: order.slice(), full: order.slice(), pat, patMax: pat, mood: 'normal', t: 0, moodT: 0, walk: 0, vx: 0 };
+  G.customers.push(c); return c;
+}
+// 动物只露头和肩：胸口以下藏在柜台后沿后面
+// 动物露到胸口（格子第 15 行以上在柜台后沿上面）
+const headTop = c => c.crab ? OCC - 11 * CL.ap * 0.85 : OCC + 2 - 14 * CL.ap;
+function leave(c, how) {
+  c.spot = null;
+  if (how === 'angry') { c.mood = 'frown'; G.stats.ran++; fx(c.x, headTop(c) - 8, '走了', C.bad); }
+  c.state = 'leave'; c.vx = how === 'happy' ? -120 : 130; c.t = 0;
+}
+function complete(c) {
+  const base = c.full.reduce((s, f) => s + priceOf(f), 0) * (c.crab ? 1.5 : 1);
+  if (c.thief) { c.state = 'eat'; c.t = 0; c.base = Math.round(base); c.mood = 'happy'; return; }
+  const tip = Math.round(base * .6 * Math.max(0, c.pat / c.patMax));
+  pay(c, Math.round(base), tip); c.mood = 'happy'; leave(c, 'happy');
+}
+function pay(c, base, tip) {
+  G.coins += base + tip; G.stats.earned += base + tip; G.stats.tips += tip; G.stats.served++;
+  fx(c.x, headTop(c) - 14, tip ? `+${base}  小费 ${tip}` : `+${base}`, '#7d8f6f');
+}
+// 拖东西给客人时认的范围：只认自己那一格，两格之间留缝
+function spotRect(spot) { const cx = SPOTS[spot]; return { x: cx - 46, y: CL.top - 4, w: 92, h: AN.backEdgeY + 14 - CL.top + 4 }; }
+function fx(x, y, text, col = C.ink) { G.fx.push({ x: Math.max(44, Math.min(W - 44, x)), y, text, col, t: 0 }); }
+
+/* ---------- 一天 ---------- */
+function startDay() {
+  G.t = 0; G.closing = false; G.endT = 0; G.customers = []; G.spawnT = 1.2; G.fx = []; G.drag = null;
+  G.pans[0].slots = SLOTS1_BY[panSize()].map(() => null); G.pans[1].slots = [null, null];
+  G.pans.forEach(p => { p.toss = 0; }); G.warm = [null, null];
+  G.burger = []; G.sushi = null; G.ice = null; G.drinks = [null, null, null];
+  G.stats = { earned: 0, tips: 0, ran: 0, trashed: 0, served: 0, caught: 0 };
+  if (S2) S2.reset();
+  G.screen = 'play'; hidePanel();
+}
+function endDay() { G.screen = 'summary'; G.day += 1; save(); showSummary(); }
+const spawnGap = () => isS2() ? S2.spawnGap() : G.day <= 1 ? (panSize() === 's' ? 9.5 : 8.5) : G.day === 2 ? 7 : Math.max(4.6, 7 - .4 * (G.day - 2));
+
+function update(dt) {
+  G.clock += dt;
+  for (const f of G.fx) f.t += dt;
+  G.fx = G.fx.filter(f => f.t < 1.3);
+  if (G.screen !== 'play') return;
+  G.t += dt;
+  if (!G.closing && G.t >= G.dayLen) { G.closing = true; fx(W / 2, 90, '收摊了，做完这几单', C.mute); }
+  if (!G.closing) { G.spawnT -= dt; if (G.spawnT <= 0) G.spawnT = spawn() ? spawnGap() * (.75 + rnd() * .5) : 1; }
+  if (G.closing && !G.customers.length) { G.endT += dt; if (G.endT > 1.2) endDay(); }
+  if (isS2()) S2.update(dt);
+  else G.pans.forEach((p, pi) => {
+    if (!panOn(pi)) return;
+    p.toss = Math.max(0, p.toss - dt);
+    for (const it of p.slots) if (it && !it.held) { if (it.down === 'A') it.tA += dt * COOK_SPEED; else it.tB += dt * COOK_SPEED; it.flip = Math.max(0, it.flip - dt); }
+  });
+  const ft = has('fastdrink') ? FILL_TIME / 2 : FILL_TIME;
+  for (const d of G.drinks) if (d && d.fill < 1) d.fill = Math.min(1, d.fill + dt / ft);
+  if (G.pressing && G.sushi && !G.sushi.done) { G.sushi.press += dt / PRESS_TIME; if (G.sushi.press >= 1) { G.sushi.done = true; G.sushi.squish = .18; G.pressing = false; } }
+  if (G.sushi && G.sushi.squish) G.sushi.squish = Math.max(0, G.sushi.squish - dt);
+  for (const c of G.customers) {
+    c.t += dt; c.moodT -= dt;
+    if (c.state === 'enter') {
+      const d = c.tx - c.x, sp = c.crab ? 110 : 140;
+      if (Math.abs(d) < sp * dt) { c.x = c.tx; c.state = 'wait'; c.t = 0; } else { c.x += Math.sign(d) * sp * dt; c.walk += dt; }
+    } else if (c.state === 'wait') {
+      c.pat -= dt;
+      const f = c.pat / c.patMax;
+      if (c.moodT <= 0) {
+        if (f < .3) c.mood = 'frown';
+        else if (c.thief && rnd() < .35) { c.mood = rnd() < .5 ? 'shiftyL' : 'shiftyR'; c.moodT = .9; continue; }
+        else if (rnd() < .25) { c.mood = 'blink'; c.moodT = .14; continue; }
+        else c.mood = 'normal';
+        c.moodT = 1 + rnd() * 2;
+      }
+      if (c.pat <= 0) leave(c, 'angry');
+    } else if (c.state === 'eat') {
+      if (c.t > .9) {
+        c.state = 'sneak'; c.spot = null; c.t = 0;
+        // 往远的那头溜：从哪个位置起身都要穿过大半个柜台，来得及点
+        const toRight = c.x < W / 2; c.mood = toRight ? 'shiftyR' : 'shiftyL';
+        const edge = toRight ? W + 36 : -36; c.vx = (edge - c.x) / SNEAK_TIME;
+      }
+    } else if (c.state === 'sneak' || c.state === 'leave') {
+      c.x += c.vx * dt; c.walk += dt;
+      if (c.x < -44 || c.x > W + 44) {
+        if (c.state === 'sneak') { G.stats.ran++; fx(c.vx < 0 ? 50 : W - 50, 150, '溜了', C.bad); }
+        c.gone = true;
+      }
+    } else if (c.state === 'caught') { if (c.t > .6) leave(c, 'quiet'); }
+  }
+  G.customers = G.customers.filter(c => !c.gone);
+}
+
+/* ---------- 画：拼图块 ---------- */
+// 一样东西 = 若干张图，每张给出设计坐标里左上角和缩放
+function part(id, ax, ay, s = 1) { const m = SP[id]; return m ? { id, x: ax - m.ax * s, y: ay - m.ay * s, w: m.w * s, h: m.h * s } : null; }
+// spread 给单子卡用：每层之间拉开一点，从上往下看也分得清是哪几层、什么顺序
+function burgerParts(layers, px = AN.burger.p[0], py = AN.burger.p[1], spread = 0, stagger = 0) {
+  const out = []; let cum = 0;
+  layers.forEach((k, i) => {
+    const key = k === 'bun' ? (i === 0 ? 'bunB' : 'bunT') : k;
+    out.push(part('L_' + key, px + (i ? (i % 2 ? -stagger : stagger) : 0), py - cum * AN.burger.sy));
+    cum += AN.layerH[key] * .95 + spread;
+  });
+  return out;
+}
+function iceParts(cont, scoops, px = AN.ice.p[0], py = AN.ice.p[1]) {
+  const out = [part('ice_' + cont, px, py)];
+  const top = AN.ice.contTop[cont];
+  scoops.forEach((f, i) => out.push(part('scoop_' + f, px, py - (top - 0.06 + i * 0.36) * AN.ice.sy)));
+  return out;
+}
+function sushiId(s) { return s.top ? `sushi_${s.top}_${s.done ? 1 : 0}` : 'sushi_loose'; }
+function foodParts(f) {
+  if (f.t === 'burger') return burgerParts(f.layers, undefined, undefined, 0.32);
+  if (f.t === 'ice') return iceParts(f.cont, f.scoops);
+  if (f.t === 'sushi') return [part(f.s ? sushiId(f.s) : `sushi_${f.top}_1`, ...AN.sushi.p)];
+  if (f.t === 'drink') return [part('cup_' + f.kind, ...AN.cups[0].p)];
+  if (f.t === 'egg') return [part('egg_icon', ...AN.pan1By.l.ctr)];
+  return [part(f.t + '_1', ...AN.pan1By.l.ctr)];
+}
+const bboxOf = ps => { let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9; for (const p of ps) { x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x + p.w); y1 = Math.max(y1, p.y + p.h); } return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }; };
+function drawParts(c, ps, alpha = 1) { if (alpha <= 0) return; c.globalAlpha = alpha; for (const p of ps) if (p && IMG[p.id]) c.drawImage(IMG[p.id], p.x, p.y, p.w, p.h); c.globalAlpha = 1; }
+// 把一组图块缩放后画到以 (cx,cy) 为中心、最多 mw×mh 的格子里
+function drawFit(c, ps, cx, cy, mw, mh) {
+  ps = ps.filter(Boolean); const b = bboxOf(ps), k = Math.min(mw / b.w, mh / b.h, 1.4);
+  c.save(); c.translate(cx - b.w * k / 2, cy - b.h * k / 2); c.scale(k, k); c.translate(-b.x, -b.y); drawParts(c, ps); c.restore();
+  return b.h * k;
+}
+
+/* ---------- 画 ---------- */
+const cv = document.getElementById('cv'), ctx = cv.getContext('2d');
+let VW = 0, VH = 0, dpr = 1, S = 1, OX = 0, OY = 0;
+// 量一下刘海和底部横条（safe-area），整张台面贴着底部放，宽度尽量占满；多出来的高度在最上面，是墙
+const safeProbe = document.createElement('div');
+safeProbe.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom) 0';
+document.body.appendChild(safeProbe);
+let SAFE_T = 0, SAFE_B = 0;
+function resize() {
+  VW = innerWidth; VH = innerHeight; dpr = Math.min(2, devicePixelRatio || 1);
+  cv.width = Math.round(VW * dpr); cv.height = Math.round(VH * dpr);
+  const cs = getComputedStyle(safeProbe); SAFE_T = parseFloat(cs.paddingTop) || 0; SAFE_B = parseFloat(cs.paddingBottom) || 0;
+  S = Math.min(VW / W, (VH - SAFE_T - SAFE_B) / H); OX = (VW - W * S) / 2; OY = VH - SAFE_B - H * S;
+}
+// 每种蛋的大小一个渲染器（锅越小，蛋相对锅越大）
+const panGLs = new Map(); const panGL = es => { if (!panGLs.has(es)) panGLs.set(es, new PanGL(es)); return panGLs.get(es); };
+function draw() {
+  const c = ctx;
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.fillStyle = C.wall; c.fillRect(0, 0, VW, VH);
+  if (!SP) return;
+  // 台面以下整宽铺木色（窄屏左右多出来的边也铺上），最底下 safe-area 那条接着搁板的颜色
+  c.fillStyle = C.side; c.fillRect(0, OY + (SP.counter.y + 2) * S, VW, VH);
+  c.fillStyle = C.below; c.fillRect(0, OY + (SP.counter.y + SP.counter.h - 2) * S, VW, VH);
+  c.setTransform(dpr * S, 0, 0, dpr * S, dpr * OX, dpr * OY);
+  c.imageSmoothingEnabled = true; c.textBaseline = 'middle';
+  custLayout();
+  drawCustomers(c);
+  // 后排（炉子、锅、锅边浅盘）连同锅里的东西先画，再画前面的台子
+  if (isS2()) { S2.drawStatic(c, 'back'); S2.drawDynamic(c, 'back'); S2.drawStatic(c, 'front'); S2.drawDynamic(c, 'front'); }
+  else { drawStatic(c, 0, BACK_N); drawDynamic(c, 'back');
+    drawStatic(c, BACK_N); drawDynamic(c, 'front'); }
+  drawCards(c);
+  if (G.screen === 'play' || G.screen === 'title') drawHud(c);
+  drawFx(c);
+  if (G.drag && G.drag.moved) drawHeld(c, G.drag);
+}
+// 从远到近画：后排的炉子和锅先画，中排的饮料机、冰淇淋柜压在它们前面
+const STATIC = ['STOVE', 'PAN1', 'PAN2', 'WARM', 'drinkMachine', 'iceCase', 'tub_vanilla', 'tub_strawberry', 'tub_matcha', 'TUB4', 'holder_cup', 'holder_cone', 'iceStand',
+  'burgerBoard', 'sushiBoard', 'dish_bun', 'dish_cheese', 'dish_lettuce', 'dish_tomato',
+  'dish_rice', 'dish_salmon', 'dish_tamago', 'dish_shrimp', 'bin_egg', 'bin_bacon', 'bin_sausage', 'bin_patty', 'trash'];
+function sp(c, id) { const m = SP[id]; if (m && IMG[id]) c.drawImage(IMG[id], m.x, m.y, m.w, m.h); }
+const BACK_N = 4;   // STATIC 里前四个是后排
+function drawStatic(c, from = 0, to = STATIC.length) {
+  if (from === 0) sp(c, 'counter');
+  for (let id of STATIC.slice(from, to)) {
+    if (id === 'TUB4') id = has('choco') ? 'tub_choco' : 'tub_empty';
+    if (id === 'PAN1') id = 'pan1_' + panSize();
+    if (id === 'STOVE') id = 'stove_' + panSize();
+    if (id === 'PAN2') { if (!has('pan2')) continue; id = 'pan2'; }
+    if (id === 'WARM') id = 'warm';   // 锅边那列浅盘一直摆着；买了保温位以后才能往上放东西
+    sp(c, id);
+    if (id === 'trash' && G.drag && G.drag.moved && inRect(G.drag.x, G.drag.y - 24, padR(SP.trash, 6))) { c.fillStyle = 'rgba(255,255,255,.18)'; const m = SP.trash; c.fillRect(m.x, m.y, m.w, m.h * .4); }
+  }
+}
+function label(c, text, x, y, size = 10, col = C.mute, align = 'center') {
+  c.font = `${size}px -apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif`;
+  c.fillStyle = col; c.textAlign = align; c.fillText(text, x, y);
+}
+// 顶栏贴着屏幕顶（让开刘海），不跟着台面往下走
+function drawHud(c) {
+  const y = (SAFE_T - OY) / S + 22;
+  label(c, G.unlocked2 ? `${SHOP_NAME[G.shop]} · 第 ${G.day} 天` : `第 ${G.day} 天`, 16, y, 14, C.hud, 'left');
+  const x0 = G.unlocked2 ? 178 : 120, x1 = 270, k = Math.min(1, G.t / G.dayLen);
+  c.fillStyle = 'rgba(75,66,72,.15)'; c.fillRect(x0, y - 1, x1 - x0, 2);
+  c.fillStyle = G.closing ? C.bad : C.hud; c.fillRect(x0, y - 1, (x1 - x0) * k, 2);
+  c.beginPath(); c.arc(x0 + (x1 - x0) * k, y, 3.5, 0, 7); c.fill();
+  c.fillStyle = '#e9c46a'; c.beginPath(); c.arc(W - 66, y, 6, 0, 7); c.fill();
+  c.fillStyle = '#c99a3c'; c.fillRect(W - 68, y - 1, 4, 2);
+  label(c, `${G.coins}`, W - 54, y, 14, C.hud, 'left');
+}
+function drawFx(c) {
+  // 飘字垫一块浅色底，落在深墙上、彩色垫子上都看得清
+  for (const f of G.fx) { const k = f.t / 1.3, y = f.y - 18 * sstep(0, 1, k); c.globalAlpha = 1 - sstep(.6, 1, k);
+    c.font = '13px -apple-system,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif'; const tw = c.measureText(f.text).width;
+    c.save(); c.shadowColor = 'rgba(90,60,40,.25)'; c.shadowBlur = 6; c.fillStyle = 'rgba(255,253,249,.96)'; rr(c, f.x - tw / 2 - 7, y - 10, tw + 14, 20, 10); c.fill(); c.restore();
+    c.strokeStyle = 'rgba(160,135,110,.6)'; c.lineWidth = 1; rr(c, f.x - tw / 2 - 7, y - 10, tw + 14, 20, 10); c.stroke();
+    label(c, f.text, f.x, y, 13, f.col); }
+  c.globalAlpha = 1;
+}
+
+// 客人：像素动物站在柜台后面；螃蟹在第二遍画
+function drawCustomers(c) {
+  for (const cu of G.customers) {
+    const moving = cu.state === 'enter' || cu.state === 'leave' || cu.state === 'sneak';
+    const step = moving ? Math.floor(cu.walk * (cu.state === 'sneak' ? 5 : 7)) % 2 : 0;
+    c.imageSmoothingEnabled = false;
+    if (cu.crab) {
+      drawCrab(c, Math.round(cu.x + CL.dx), Math.round(OCC - step), CL.ap * 0.85, cu.mood === 'happy' || cu.mood === 'blink', step);
+    } else {
+      let mood = cu.mood; if (cu.state === 'leave' && mood === 'normal') mood = 'happy';
+      const im = animalSprite(cu.look.kind, cu.look.pal, mood);
+      const top = headTop(cu) + step * 2 + (cu.state === 'sneak' ? 8 : 0);
+      const ap = CL.ap; c.drawImage(im, Math.round(cu.x + CL.dx - ANIMAL.w * ap / 2), Math.round(top), ANIMAL.w * ap, ANIMAL.h * ap);
+    }
+    c.imageSmoothingEnabled = true;
+    if (cu.state === 'sneak') label(c, '想溜', cu.x + CL.dx, headTop(cu) - 6, 12, '#b8402c');
+  }
+}
+// 单子卡：竖在客人右边，耐心是卡片底下一根细条
+function cardCells(cu) {
+  const cells = cu.order.map(f => ({ f, h: isS2() ? S2.cellH(f) : f.t === 'burger' ? 36 + (f.layers.length - 2) * 9 : f.t === 'ice' ? 32 + f.scoops.length * 11 : f.t === 'drink' ? 36 : 28 }));
+  const raw = cells.reduce((s, x) => s + x.h, 0), k = Math.min(CL.stack ? 1.25 : 1, (CL.cardMax - 12) / raw);
+  cells.forEach(x => x.h *= k); return cells;
+}
+function drawCards(c) {
+  for (const cu of G.customers) {
+    if (!(cu.state === 'wait' || cu.state === 'enter') || !cu.order.length) continue;
+    const cells = cardCells(cu), h = cells.reduce((s, x) => s + x.h, 0) + 12, w = isS2() ? S2.cardW(CL.cardW, CL.stack) : CL.cardW;
+    // 矮屏：卡片整张在动物右边，不压脸；高屏：卡片在头顶正上方
+    const x = CL.stack ? cu.x + CL.dx - w / 2 : cu.x + 32, y = CL.stack ? headTop(cu) - 6 - h : OCC - 3 - h;
+    // 浅墙上的卡片：柔和投影加一圈细边，免得白卡糊进墙里
+    c.save(); c.shadowColor = 'rgba(90,60,40,.28)'; c.shadowBlur = 8; c.shadowOffsetY = 2;
+    c.fillStyle = '#fffdf9'; rr(c, x, y, w, h, 6); c.fill(); c.restore();
+    c.strokeStyle = '#c9b49c'; c.lineWidth = 1.2; rr(c, x, y, w, h, 6); c.stroke();
+    let yy = y + 5;
+    for (const cell of cells) { if (isS2()) S2.drawIcon(c, cell.f, x + w / 2, yy + cell.h / 2, w - 5, cell.h - 2); else drawFit(c, foodParts(cell.f), x + w / 2, yy + cell.h / 2, w - 5, cell.h - 2); yy += cell.h; }
+    const f = Math.max(0, cu.pat / cu.patMax);
+    c.fillStyle = 'rgba(75,66,72,.12)'; c.fillRect(x + 5, y + h - 4, w - 10, 2);
+    c.fillStyle = f > .5 ? C.ok : f > .25 ? C.warn : C.bad; c.fillRect(x + 5, y + h - 4, (w - 10) * f, 2);
+  }
+}
+
+function drawPanDyn(c) {
+  // 锅
+  for (let pi = 0; pi < 2; pi++) {
+    if (!panOn(pi)) continue;
+    const st = G.pans[pi], p = panA(pi);
+    const tk = st.toss > 0 ? Math.sin((1 - st.toss / .2) * Math.PI) : 0;
+    c.save(); c.translate(0, -4 * tk);
+    const eggs = st.slots.filter(it => it && it.kind === 'egg' && !it.held);
+    if (eggs.length) {
+      const img = panGL(p.es).render(Math.round(p.rx * 2.2 * S * dpr), eggs);
+      c.drawImage(img, p.cx - p.rx * 1.1, p.cy - p.ry * 1.1, p.rx * 2.2, p.ry * 2.2);
+    }
+    st.slots.forEach((it, si) => {
+      if (!it || it.held) return;
+      const [x, y] = itemXY(pi, si), a = slotA(pi, si), s = a.sx / AN.panRef.sx * (p.k || 1);
+      if (it.kind !== 'egg') {
+        const up = it.down === 'A' ? it.tB : it.tA, down = it.down === 'A' ? it.tA : it.tB;
+        const v = faceV(up), lo = Math.min(1, Math.floor(v)), hi = Math.min(2, lo + 1), t = Math.min(1, v - lo);
+        const sq = it.flip > 0 ? Math.sin((1 - it.flip / .22) * Math.PI) : 0;
+        c.save(); c.translate(x, y); c.scale(1, 1 - sq * .7); c.translate(-x, -y - sq * 6);
+        drawParts(c, [part(`${it.kind}_${lo}`, x, y, s)]); drawParts(c, [part(`${it.kind}_${hi}`, x, y, s)], t);
+        c.restore();
+        // 两面的熟度：两个小点，左边朝上那面，右边贴锅那面
+        // 两面熟没熟：底下一根分成两截的小条，左截是朝上那面，右截是贴锅那面；生是灰，熟是绿，糊是黑
+        const seg = (dx, tt) => { const q = sideQ(tt); c.fillStyle = q === 'raw' ? '#b9aea4' : q === 'ok' ? '#9db68c' : '#3b302b'; rr(c, x + dx, y + a.sy * .38, 11, 4, 2); c.fill(); };
+        seg(-12, up); seg(1, down);
+      }
+      const nb = nearBurn(it); if (nb > 0) drawSmoke(c, x, y - 8, a.sx * .45, G.clock, nb);
+    });
+    c.restore();
+  }
+  // 保温位
+  if (has('warm')) AN.warm.forEach((a, i) => { const it = G.warm[i]; if (it && !it.held) drawPanLoose(c, it, a.p[0], a.p[1], a.sx / AN.panRef.sx); });
+}
+function drawDynamic(c, which) {
+  if (which === 'back') return drawPanDyn(c);
+  // 饮料
+  AN.cups.forEach((a, i) => {
+    const d = G.drinks[i]; if (!d || (G.drag && G.drag.moved && G.drag.src.type === 'drink' && G.drag.src.i === i)) return;
+    const [px, py] = a.p;
+    if (d.fill < 1) { c.strokeStyle = (DRINKC[d.kind]); c.lineWidth = 3; c.beginPath(); c.moveTo(a.nozzle[0], a.nozzle[1] + 2); c.lineTo(px, py - 10); c.stroke(); }
+    drawParts(c, [part('cup_empty', px, py)]);
+    if (d.fill > 0) {
+      if (d.fill >= 1) drawParts(c, [part('cup_' + d.kind, px, py)]);
+      else {
+        const m = SP['cup_' + d.kind], bottom = py - m.ay + m.h, cupTop = py - SP.cup_empty.ay;
+        const level = bottom - (bottom - cupTop) * d.fill * 0.9;
+        c.save(); c.beginPath(); c.rect(px - 40, level, 80, bottom - level + 2); c.clip();
+        drawParts(c, [part('cup_' + d.kind, px, py)]); c.restore();
+      }
+    }
+  });
+  // 冰淇淋
+  if (G.ice && !(G.drag && G.drag.moved && G.drag.src.type === 'ice')) drawParts(c, iceParts(G.ice.cont, G.ice.scoops));
+  // 汉堡
+  // 板上的汉堡每层拉开一点、左右错开一点，看得出叠了哪几层
+  if (G.burger.length && !(G.drag && G.drag.moved && G.drag.src.type === 'burger')) {
+    drawParts(c, burgerParts(G.burger, undefined, undefined, 0.12, 3));
+    // 板子前沿摆一排小图：从左到右是从下往上已经放了的料
+    const b = SP.burgerBoard, n = G.burger.length, cw = 15, y0 = b.y + b.h + 3;
+    c.fillStyle = 'rgba(251,248,243,.85)'; rr(c, b.x + 4, y0, n * cw + 6, 16, 6); c.fill();
+    G.burger.forEach((k, i) => drawFit(c, [part('L_' + (k === 'bun' ? (i === 0 ? 'bunB' : 'bunT') : k), 0, 0)], b.x + 7 + cw / 2 + i * cw, y0 + 8, cw - 2, 12));
+  }
+  // 寿司
+  const s = G.sushi;
+  if (s && !(G.drag && G.drag.moved && G.drag.src.type === 'sushi')) {
+    const [x, y] = AN.sushi.p, sq = s.squish ? Math.sin(s.squish / .18 * Math.PI) * .12 : 0;
+    c.save(); c.translate(x, y); c.scale(1 + sq, 1 - sq); c.translate(-x, -y); drawParts(c, [part(sushiId(s), x, y)]); c.restore();
+    if (s.top && !s.done) {
+      if (s.press > .02) { c.strokeStyle = C.ink; c.globalAlpha = .55; c.lineWidth = 2; c.lineCap = 'round';
+        c.beginPath(); c.ellipse(x, y - 8, AN.sushi.sx * .72, AN.sushi.sx * .46, 0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, s.press)); c.stroke(); c.globalAlpha = 1; }
+      else label(c, '按住捏', x, y + AN.sushi.sx * .42, 12, C.ink);
+    }
+  }
+}
+const DRINKC = { lemon: '#e3d48a', tea: '#b98d5f', soda: '#b0cfc5' };
+function drawPanLoose(c, it, x, y, s = 1) {
+  if (it.kind === 'egg') {   // 拿在手上、放在保温盘上的蛋：2D 小图，按锅的透视压扁
+    c.save(); c.translate(x, y); c.scale(1, AN.pan1By.l.ry / AN.pan1By.l.rx); drawEggIcon(c, 0, 0, AN.panRef.sx * .9 * s, it); c.restore(); return;
+  }
+  const up = it.down === 'A' ? it.tB : it.tA, v = faceV(up), lo = Math.min(1, Math.floor(v)), t = Math.min(1, v - lo);
+  drawParts(c, [part(`${it.kind}_${lo}`, x, y, s)]); drawParts(c, [part(`${it.kind}_${Math.min(2, lo + 1)}`, x, y, s)], t);
+}
+function drawHeld(c, d) {
+  if (isS2()) { if (d.scrape) return; c.fillStyle = 'rgba(60,45,35,.12)'; c.beginPath(); c.ellipse(d.x + 3, d.y - 2, 24, 6, 0, 0, 7); c.fill(); S2.drawHeld(c, d); return; }
+  const x = d.x, y = d.y - 24, f = d.food;
+  c.fillStyle = 'rgba(60,45,35,.12)'; c.beginPath(); c.ellipse(x + 3, y + 22, 24, 6, 0, 0, 7); c.fill();
+  if (f.item) return drawPanLoose(c, f.item, x, y + 4, 1.1);
+  let ps;
+  if (f.t === 'burger') ps = burgerParts(f.layers);
+  else if (f.t === 'ice') ps = iceParts(f.cont, f.scoops);
+  else if (f.t === 'sushi') ps = [part(sushiId(f.s), ...AN.sushi.p)];
+  else if (f.t === 'drink') {
+    if (f.fill >= 1) ps = [part('cup_' + f.kind, ...AN.cups[0].p)]; else ps = [part('cup_empty', ...AN.cups[0].p)];
+  }
+  if (ps) { const b = bboxOf(ps.filter(Boolean)); drawFit(c, ps, x, y, b.w, b.h); }
+}
+
+/* ---------- 输入 ---------- */
+const inRect = (x, y, r) => r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+const padR = (r, p) => r && ({ x: r.x - p, y: r.y - p, w: r.w + 2 * p, h: r.h + 2 * p });
+const toLogical = ev => [(ev.clientX - OX) / S, (ev.clientY - OY) / S];
+function hitPanItem(x, y) {
+  let best = null, bd = 1e9;
+  for (let pi = 0; pi < 2; pi++) { if (!panOn(pi)) continue;
+    G.pans[pi].slots.forEach((it, si) => { if (!it) return; const [sx, sy] = itemXY(pi, si); const d = Math.hypot(x - sx, (y - sy) * 1.3);
+      if (d < slotA(pi, si).sx * .42 && d < bd) { bd = d; best = { pi, si, it }; } }); }
+  return best;
+}
+// 锅柄：一号锅柄朝左前方伸出去，二号朝右前方
+function onHandle(pi, x, y) { const h = pi === 0 ? AN.pan1By[panSize()].handle : AN.handle2, hx = Math.max(16, Math.min(W - 16, h[0])); return Math.hypot(x - hx, y - h[1]) < 24; }
+function burgerRect() { const ps = burgerParts(G.burger.length ? G.burger : ['bun'], undefined, undefined, 0.12, 3); return padR(bboxOf(ps), 8); }
+// 只认杯子/甜筒加第一个球那一截：球叠高了会伸到后面的冰淇淋桶上，别把点桶算成拿冰淇淋
+function iceRect() { return padR(bboxOf(iceParts(G.ice ? G.ice.cont : 'cup', G.ice ? G.ice.scoops.slice(0, 1) : [])), 8); }
+function tapRect(i) { const a = AN.cups[i]; return { x: a.p[0] - 21, y: SP.drinkMachine.y + 8, w: 42, h: a.p[1] + 8 - SP.drinkMachine.y - 8 }; }
+const TUBS = ['vanilla', 'strawberry', 'matcha', 'choco'];
+
+let ptr = null;
+cv.addEventListener('pointerdown', ev => {
+  ev.preventDefault();
+  if (G.screen !== 'play' || ptr) return;
+  const [x, y] = toLogical(ev);
+  ptr = { id: ev.pointerId, x0: x, y0: y };
+  try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
+  down(x, y);
+});
+cv.addEventListener('pointermove', ev => {
+  if (!ptr || ev.pointerId !== ptr.id) return;
+  const [x, y] = toLogical(ev), d = G.drag;
+  if (d && isS2()) S2.move(x, y);
+  if (d) { d.x = x; d.y = y; if (!d.moved && Math.hypot(x - ptr.x0, y - ptr.y0) > 7) { d.moved = true; G.pressing = false; if (d.item) d.item.held = true; } }
+});
+const endPtr = ev => { if (!ptr || ev.pointerId !== ptr.id) return; const [x, y] = toLogical(ev); up(x, y, ev.type === 'pointercancel'); ptr = null; G.pressing = false; };
+cv.addEventListener('pointerup', endPtr);
+cv.addEventListener('pointercancel', endPtr);
+
+function down(x, y) {
+  for (const c of G.customers) if (c.state === 'sneak') {
+    const r = { x: Math.max(0, Math.min(W - 80, c.x + CL.dx - 40)), y: headTop(c) - 26, w: 80, h: AN.backEdgeY + 14 - headTop(c) + 26 };
+    if (inRect(x, y, r)) { c.state = 'caught'; c.t = 0; c.mood = 'frown'; c.vx = 0; G.stats.caught++; pay(c, c.base, 0); fx(c.x, headTop(c) - 30, '逮到了', C.ink); return; }
+  }
+  if (isS2()) { S2.down(x, y); return; }
+  const h = hitPanItem(x, y);
+  if (h) { G.drag = { food: { t: h.it.kind, item: h.it }, item: h.it, src: { type: 'pan', pi: h.pi, si: h.si }, x, y, moved: false, tapFlip: true }; return; }
+  for (let pi = 0; pi < 2; pi++) if (panOn(pi) && onHandle(pi, x, y)) { G.pans[pi].toss = .2; G.pans[pi].slots.forEach(it => it && flipItem(it)); return; }
+  for (const k of ['egg', 'bacon', 'sausage', 'patty']) if (inRect(x, y, SP['bin_' + k])) { if (!addToPan(k)) fx(x, SP['bin_' + k].y - 6, '锅满了', C.bad); return; }
+  if (has('warm')) for (let i = 0; i < 2; i++) { const a = AN.warm[i].p; if (G.warm[i] && Math.hypot(x - a[0], y - a[1]) < 26) { G.drag = { food: { t: G.warm[i].kind, item: G.warm[i] }, item: G.warm[i], src: { type: 'warm', i }, x, y, moved: false }; return; } }
+  // 汉堡
+  for (const k of ['bun', 'cheese', 'lettuce', 'tomato']) if (inRect(x, y, padR(SP['dish_' + k], 2))) { burgerAdd(k, SP['dish_' + k]); return; }
+  if (G.burger.length && inRect(x, y, burgerRect())) { G.drag = { food: { t: 'burger', layers: G.burger.slice(), done: burgerDone() }, src: { type: 'burger' }, x, y, moved: false }; return; }
+  // 寿司
+  if (inRect(x, y, padR(SP.dish_rice, 2))) { if (G.sushi) fx(x, y - 30, '板上已经有一个了', C.bad); else G.sushi = { top: null, press: 0, done: false }; return; }
+  for (const k of ['salmon', 'tamago', 'shrimp']) if (inRect(x, y, padR(SP['dish_' + k], 2))) {
+    if (!G.sushi) fx(x, y - 30, '先抓饭', C.bad); else if (G.sushi.top) fx(x, y - 30, '已经放了料', C.bad); else G.sushi.top = k; return; }
+  if (G.sushi && inRect(x, y, padR(SP.sushiBoard, 4))) {
+    const s = G.sushi;
+    G.drag = { food: { t: 'sushi', top: s.top, s: Object.assign({}, s) }, src: { type: 'sushi' }, x, y, moved: false };
+    if (s.top && !s.done) { G.pressing = true; G.drag.pressAt = s.press; } else if (!s.top) fx(x, y - 30, '先放料', C.mute);
+    return;
+  }
+  // 冰淇淋
+  for (const k of ['cup', 'cone']) if (inRect(x, y, padR(SP['holder_' + k], 3))) { if (G.ice) fx(x, y - 26, '先把这个送出去', C.bad); else G.ice = { cont: k, scoops: [] }; return; }
+  for (const k of TUBS) if ((k !== 'choco' || has('choco')) && inRect(x, y, padR(SP['tub_' + k], 2))) {
+    if (!G.ice) fx(x, y - 26, '先拿杯子或甜筒', C.bad); else if (G.ice.scoops.length >= 3) fx(x, y - 26, '最多三个球', C.bad); else G.ice.scoops.push(k); return; }
+  if (G.ice && inRect(x, y, iceRect())) { G.drag = { food: { t: 'ice', cont: G.ice.cont, scoops: G.ice.scoops.slice() }, src: { type: 'ice' }, x, y, moved: false }; return; }
+  // 饮料
+  for (let i = 0; i < 3; i++) if (inRect(x, y, tapRect(i))) {
+    const d = G.drinks[i];
+    if (!d) G.drinks[i] = { kind: ['lemon', 'tea', 'soda'][i], fill: 0 };
+    else G.drag = { food: { t: 'drink', kind: d.kind, fill: d.fill }, src: { type: 'drink', i }, x, y, moved: false };
+    return;
+  }
+}
+const burgerDone = () => G.burger.length >= 2 && G.burger[G.burger.length - 1] === 'bun';
+function burgerAdd(k, r) {
+  const at = [r.x + r.w / 2, r.y - 8];
+  if (burgerDone()) return fx(...at, '这个已经叠好了', C.bad);
+  if (!G.burger.length && k !== 'bun') return fx(...at, '先放面包', C.bad);
+  if (G.burger.length >= 8) return fx(...at, '太高了', C.bad);
+  G.burger.push(k);
+}
+function consume(src) {
+  if (isS2()) return S2.consume(src);
+  if (src.type === 'pan') G.pans[src.pi].slots[src.si] = null;
+  else if (src.type === 'warm') G.warm[src.i] = null;
+  else if (src.type === 'burger') G.burger = [];
+  else if (src.type === 'sushi') G.sushi = null;
+  else if (src.type === 'ice') G.ice = null;
+  else if (src.type === 'drink') G.drinks[src.i] = null;
+}
+function up(x, y, cancel) {
+  const d = G.drag; G.drag = null;
+  if (!d) return;
+  if (d.item) d.item.held = false;
+  if (isS2() && (!d.moved || d.keepScrape)) { if (!cancel) S2.tap(d, x, y); return; }
+  if (!d.moved) {
+    if (d.tapFlip && d.item && !cancel) flipItem(d.item);
+    if (d.src.type === 'sushi' && G.sushi && G.sushi.top && !G.sushi.done) {
+      G.sushi.press = Math.max(G.sushi.press, (d.pressAt || 0) + .3);
+      if (G.sushi.press >= 1) { G.sushi.done = true; G.sushi.squish = .18; }
+    }
+    return;
+  }
+  if (!cancel) drop(d, x, y);
+}
+function foodReady(d) {
+  if (isS2()) return S2.foodReady(d);
+  const f = d.food;
+  if (f.item) { const s = statusOf(f.item); return s === 'raw' ? rawWhy(f.item) : s === 'burnt' ? '糊了，只能扔' : null; }
+  if (f.t === 'burger' && !f.done) return '还没盖上面包';
+  if (f.t === 'sushi' && !(G.sushi && G.sushi.done)) return G.sushi && G.sushi.top ? '还没捏' : '还没放料';
+  if (f.t === 'ice' && !f.scoops.length) return '还没有球';
+  if (f.t === 'drink' && f.fill < 1) return '还没接满';
+  return null;
+}
+function servedFood(d) {
+  if (isS2()) return S2.servedFood(d);
+  const f = d.food;
+  if (f.item) return { t: f.item.kind };
+  if (f.t === 'burger') return { t: 'burger', layers: f.layers };
+  if (f.t === 'sushi') return { t: 'sushi', top: G.sushi.top };
+  if (f.t === 'ice') return { t: 'ice', cont: f.cont, scoops: f.scoops };
+  if (f.t === 'drink') return { t: 'drink', kind: f.kind };
+}
+function drop(d, x, y) {
+  const yy = y - 24;   // 拿着的东西画在手指上方，按东西的位置算
+  const TR = SP.trash || SP.trash2;
+  if (inRect(x, yy, padR(TR, 8)) || inRect(x, y, padR(TR, 4))) { consume(d.src); G.stats.trashed++; return; }
+  if (isS2() && S2.dropExtra(d, x, y)) return;
+  for (const c of G.customers) {
+    if ((c.state !== 'wait' && c.state !== 'enter') || c.spot == null) continue;
+    if (!inRect(x, yy, spotRect(c.spot))) continue;
+    const why = foodReady(d);
+    if (why) { fx(x, y - 40, why, C.bad); return; }
+    const f = servedFood(d);
+    if (f.t === 'patty') { fx(x, y - 40, '肉饼要夹进汉堡', C.bad); return; }
+    const i = c.order.findIndex(o => matches(o, f));
+    if (i < 0) { c.mood = 'frown'; fx(c.x, headTop(c) - 24, '不是这个', C.bad); leave(c, 'angry'); return; }
+    c.order.splice(i, 1); consume(d.src);
+    if (!c.order.length) complete(c);
+    return;
+  }
+  if (d.item && d.item.kind === 'patty' && (inRect(x, yy, SP.burgerBoard) || inRect(x, y, SP.burgerBoard))) {
+    const why = foodReady(d);
+    if (why) return fx(x, y - 40, why, C.bad);
+    if (!G.burger.length) return fx(x, y - 40, '先放面包', C.bad);
+    if (burgerDone()) return fx(x, y - 40, '这个已经叠好了', C.bad);
+    G.burger.push('patty'); consume(d.src); return;
+  }
+  if (d.item && has('warm')) for (let i = 0; i < 2; i++) { const a = AN.warm[i].p;
+    if (!G.warm[i] && (Math.hypot(x - a[0], yy - a[1]) < 30 || Math.hypot(x - a[0], y - a[1]) < 30)) { consume(d.src); G.warm[i] = d.item; d.item.flip = 0; return; } }
+}
+
+/* ---------- 界面 ---------- */
+const panel = document.getElementById('panel'), card = document.getElementById('card');
+function hidePanel() { panel.hidden = true; }
+function showPanel(html) { card.innerHTML = html; panel.hidden = false; card.style.animation = 'none'; void card.offsetWidth; card.style.animation = ''; }
+// 解锁第二家以后，开张前和结算页都能选今天开哪家
+function pickerHtml() {
+  if (!G.unlocked2) return '';
+  return `<div class="pick">${[1, 2].map(n => `<button data-shop="${n}" class="${G.shop === n ? 'on' : ''}">${SHOP_NAME[n]}<small>第 ${n === G.shop ? G.day : (n === 2 ? G.s2 : G.s1).day} 天</small></button>`).join('')}</div>`;
+}
+function wirePicker(again) { card.querySelectorAll('button[data-shop]').forEach(b => b.onclick = () => { switchShop(+b.dataset.shop); again(); }); }
+function showTitle() {
+  G.screen = 'title';
+  const hint = isS2() ? '点下面的箱子倒面糊、下锅，<br>做好了拖给客人。' : '点下面的盒子往锅里放，<br>做好了拖给客人。';
+  showPanel(`<h1>小摊</h1>${pickerHtml()}<p class="sub">${G.unlocked2 ? SHOP_NAME[G.shop] + '，' : ''}第 ${G.day} 天${G.coins ? `，口袋里 ${G.coins}` : ''}。<br>${hint}</p>
+    <div class="btns"><button id="go">开摊</button>${G.day > 1 || G.unlocked2 ? '<button class="ghost" id="shop">小店</button>' : ''}</div>
+    ${G.day > 1 ? '<button class="reset" id="reset">从头来</button>' : ''}`);
+  wirePicker(showTitle);
+  card.querySelector('#go').onclick = startDay;
+  const s = card.querySelector('#shop'); if (s) s.onclick = () => showShop(showTitle);
+  const r = card.querySelector('#reset'); if (r) r.onclick = () => { if (confirm('存档清掉，从第一天开始？')) { G.coins = 0; G.unlocked2 = false; G.s1 = { day: 1, owned: {} }; G.s2 = { day: 1, owned: {} }; G.shop = 1; G.day = 1; G.owned = G.s1.owned; useSet(1); save(); showTitle(); } };
+}
+function showSummary() {
+  const s = G.stats;
+  showPanel(`<h2>收摊了</h2><ul class="rows">
+      <li class="big"><span>今天挣了</span><b>${s.earned}</b></li><li><span>其中小费</span><b>${s.tips}</b></li>
+      <li><span>跑掉的客人</span><b>${s.ran}</b></li><li><span>扔掉的东西</span><b>${s.trashed}</b></li>
+      <li><span>口袋里一共</span><b>${G.coins}</b></li></ul>${pickerHtml()}
+    <div class="btns"><button class="ghost" id="shop">小店</button><button id="next">${G.unlocked2 ? SHOP_NAME[G.shop] + ' ' : ''}第 ${G.day} 天</button></div>`);
+  wirePicker(showSummary);
+  card.querySelector('#shop').onclick = () => showShop(showSummary);
+  card.querySelector('#next').onclick = startDay;
+}
+function showShop(back) {
+  G.screen = 'shop';
+  // 两家各有自己的升级；第一家的单子末尾多一项：开第二家
+  const list = isS2() ? S2.list : SHOP.concat(G.unlocked2 ? [] : [{ k: 'unlock2', name: '开第二家：' + SHOP2_NAME, desc: '煎饼果子、糖葫芦、油条糖球、豆浆牛奶', price: UNLOCK2_PRICE }]);
+  const rows = list.map(it => { const own = has(it.k), locked = it.need && !has(it.need), can = G.coins >= it.price && !locked;
+    const btn = own ? '<button class="ghost" disabled>有了</button>' : locked ? `<button class="ghost" disabled>先换${it.needName}</button>` : `<button data-k="${it.k}" ${can ? '' : 'disabled'}>${it.price}</button>`;
+    return `<li><div class="t"><div class="n">${it.name}</div><div class="d">${it.desc}</div></div>${btn}</li>`; }).join('');
+  showPanel(`<h2>小店 · ${SHOP_NAME[G.shop]}</h2><p class="purse">口袋里 ${G.coins}</p><ul class="shop">${rows}</ul>
+    <div class="btns"><button class="ghost" id="back">回去</button><button id="next">开摊</button></div>`);
+  card.querySelectorAll('button[data-k]').forEach(b => b.onclick = () => {
+    const it = list.find(s => s.k === b.dataset.k);
+    if (!it || G.coins < it.price || has(it.k) || (it.need && !has(it.need))) return;
+    G.coins -= it.price;
+    if (it.k === 'unlock2') G.unlocked2 = true; else G.owned[it.k] = true;
+    save(); showShop(back);
+  });
+  card.querySelector('#back').onclick = () => back();
+  card.querySelector('#next').onclick = startDay;
+}
+
+/* ---------- 循环 ---------- */
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.1, (now - last) / 1000); last = now;
+  if (!document.hidden && SP) update(dt);
+  draw();
+  requestAnimationFrame(frame);
+}
+document.addEventListener('visibilitychange', () => { last = performance.now(); });
+addEventListener('resize', resize);
+resize();
+requestAnimationFrame(frame);
+S2 = createShop2({ G, fx, C, W, SP: () => SP, AN: () => AN, sp: (c, id) => sp(c, id), part, drawParts, drawFit, label, rr, drawSmoke, inRect, padR, pick, rint, shuffle });
+loadSprites().then(() => {
+  showTitle();
+  // 本机测试用的口子：只有带 ?test=1 才挂
+  if (qs.get('test') === '1') window.__stall = { G, spawn, startDay, endDay, addToPan, tick: sec => { for (let i = 0; i < sec * 30; i++) update(1 / 30); },
+    toScreen: (x, y) => [OX + x * S, OY + y * S], SP: () => SP, AN: () => AN, itemXY, S2: () => S2.state(), switchShop, showShop: () => showShop(showTitle), panMode: () => panGL(AN.pan1By.l.es).mode };
+});
