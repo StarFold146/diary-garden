@@ -20,7 +20,6 @@ const FILL = 2.4;
 const FRUITS = ['strawberry', 'grape', 'hawthorn', 'blueberry'];
 const FRUIT_NAME = { strawberry: '草莓', grape: '青提', hawthorn: '山楂', blueberry: '蓝莓' };
 const SCRAPE_TURNS = 2, EGG_TURNS = 1;          // 摊开转满两圈、抹蛋转满一圈
-const TAP_SPREAD = 0.25, TAP_EGG = 0.34;        // 不想划圈的：连点几下也行
 
 export function createShop2(K) {
   const { G, fx, C } = K;
@@ -83,6 +82,7 @@ export function createShop2(K) {
     const j = S.jb;
     if (j && j.stage !== 'blob' && j.stage !== 'spread') { if (!j.flipped) j.tA += dt; else j.tB += dt; }
     if (j && j.flipAnim) j.flipAnim = Math.max(0, j.flipAnim - dt);
+    if (j && j.auto > 0) { const st = Math.min(j.auto, dt * 6.2832 / 0.55); j.auto -= st; sweep(j, st); }
     for (const it of S.fry) if (!it.held) it.t += dt;
     if (S.thl && S.thl.dipping && !(G.drag && G.drag.src.type === 'thl')) S.thl.dipping = null;
     if (S.thl && S.thl.dipping) S.thl.dipT += dt;
@@ -104,23 +104,27 @@ export function createShop2(K) {
     const R = rx * 0.86, kr = ry / rx;
     c.save(); c.translate(cx, cy); c.scale(1, kr);
     if (j.stage === 'blob' || j.stage === 'spread') {
-      const r = R * (0.16 + 0.84 * Math.min(1, j.spread));
-      // 刚落下的一坨面糊：白里透一点米色、边上薄一点
-      const g = c.createRadialGradient(0, 0, r * 0.2, 0, 0, r); g.addColorStop(0, 'rgba(250,246,236,.98)'); g.addColorStop(0.85, 'rgba(243,236,220,.95)'); g.addColorStop(1, 'rgba(236,226,206,.7)');
-      c.fillStyle = g; c.beginPath(); c.arc(0, 0, r, 0, 7); c.fill();
-      // 一圈圈刮痕
-      c.strokeStyle = 'rgba(205,190,160,.45)'; c.lineWidth = small ? 0.6 : 1;
-      for (let q = r * 0.3; q < r; q += R * 0.11) { c.beginPath(); c.arc(0, 0, q, j.seed, j.seed + 5.4); c.stroke(); }
+      // 面糊：刮板扫到哪儿，哪儿的边就推到当前半径；没扫到的地方还停在原处，所以中途是一条螺旋边
+      const bins = j.bins || new Array(NB).fill(0.16), rmax = R * Math.max(...bins);
+      const g = c.createRadialGradient(0, 0, rmax * 0.2, 0, 0, rmax); g.addColorStop(0, 'rgba(250,246,236,.98)'); g.addColorStop(0.85, 'rgba(243,236,220,.95)'); g.addColorStop(1, 'rgba(236,226,206,.8)');
+      c.fillStyle = g; binPath(c, bins, R); c.fill();
+      c.strokeStyle = 'rgba(214,200,172,.8)'; c.lineWidth = small ? 0.5 : 1; binPath(c, bins, R); c.stroke();
+      spiral(c, j.path, R, 'rgba(200,184,152,.6)', small ? 0.6 : 1.1);
     } else {
       const flipped = j.flipped;
       // 一张正圆的饼：未翻面看见面糊和蛋；翻面看见烙出的那面
       if (!flipped) {
         c.fillStyle = 'rgba(244,238,224,.97)'; c.beginPath(); c.arc(0, 0, R, 0, 7); c.fill();
-        c.strokeStyle = 'rgba(205,190,160,.4)'; c.lineWidth = small ? 0.6 : 1;
-        for (let q = R * 0.25; q < R; q += R * 0.11) { c.beginPath(); c.arc(0, 0, q, j.seed, j.seed + 5.6); c.stroke(); }
+        if (j.path) spiral(c, j.path, R, 'rgba(200,184,152,.55)', small ? 0.6 : 1.1);
+        else { c.strokeStyle = 'rgba(205,190,160,.4)'; c.lineWidth = small ? 0.6 : 1; for (let q = R * 0.25; q < R; q += R * 0.11) { c.beginPath(); c.arc(0, 0, q, j.seed, j.seed + 5.6); c.stroke(); } }
         if (j.eggDrop) {
           const er = R * (0.18 + 0.78 * Math.min(1, j.egg));
           if (j.egg < 0.05) { c.fillStyle = '#fbf4e6'; c.beginPath(); c.arc(0, 0, R * 0.2, 0, 7); c.fill(); c.fillStyle = '#f4a52a'; c.beginPath(); c.arc(0, 0, R * 0.09, 0, 7); c.fill(); }
+          else if (j.eggBins) {   // 蛋液跟着刮板走：抹到哪儿黄到哪儿，上面是刮出的黄白螺旋纹
+            c.save(); c.beginPath(); c.arc(0, 0, R * 0.97, 0, 7); c.clip();
+            c.fillStyle = 'rgba(246,190,70,.5)'; binPath(c, j.eggBins, R); c.fill();
+            spiral(c, j.eggPath, R, 'rgba(240,160,30,.75)', R * 0.05, 0.9); spiral(c, j.eggPath, R, 'rgba(255,244,210,.8)', R * 0.025, 0.7);
+            c.restore(); }
           else { c.save(); c.beginPath(); c.arc(0, 0, R * 0.97, 0, 7); c.clip(); for (let i = 0; i < 22; i++) {   // 抹开的蛋液：黄白相间的纹
             const a = rnd01(j.seed + i) * 6.28, d = er * Math.sqrt(rnd01(j.seed * 3 + i)), br = R * (0.08 + 0.1 * rnd01(i + j.seed * 7));
             c.fillStyle = i % 3 ? 'rgba(244,182,52,.55)' : 'rgba(255,240,200,.6)'; c.beginPath(); c.ellipse(Math.cos(a) * d, Math.sin(a) * d, br * 1.4, br, a, 0, 7); c.fill();
@@ -140,6 +144,59 @@ export function createShop2(K) {
     }
     c.restore();
   }
+  const NB = 72;
+  function binPath(c, bins, R) {
+    c.beginPath();
+    for (let i = 0; i <= NB; i++) { const a = i / NB * 6.2832, b = bins[i % NB], b0 = bins[(i + NB - 1) % NB], b1 = bins[(i + 1) % NB], r = R * (b * 0.5 + (b0 + b1) * 0.25); c[i ? 'lineTo' : 'moveTo'](Math.cos(a) * r, Math.sin(a) * r); }
+    c.closePath();
+  }
+  // 刮痕：刮板走过的路线，每一点是（角度，当时推到的半径）
+  function spiral(c, path, R, col, w, k = 0.93) {
+    if (!path || path.length < 2) return;
+    c.strokeStyle = col; c.lineWidth = w; c.lineCap = 'round'; c.beginPath();
+    path.forEach(([a, l], i) => c[i ? 'lineTo' : 'moveTo'](Math.cos(a) * R * l * k, Math.sin(a) * R * l * k)); c.stroke();
+  }
+  // 刮板扫过 da 弧度：一小步一小步走，每一步把扫到的那一格推到当前半径
+  function sweep(j, da) {
+    const egg = !(j.stage === 'blob' || j.stage === 'spread');
+    if (egg && !(j.eggDrop && j.egg < 1)) return;
+    if (!egg && !j.bins) { j.bins = new Array(NB).fill(0.16); j.path = []; }
+    if (egg && !j.eggBins) { j.eggBins = new Array(NB).fill(0); j.eggPath = []; }
+    const n = Math.max(1, Math.ceil(Math.abs(da) / 0.04)), st = da / n;
+    for (let i = 0; i < n; i++) {
+      j.scrA += st; const b = (((Math.round(j.scrA / 6.2832 * NB)) % NB) + NB) % NB;
+      if (!egg) { j.stage = 'spread'; j.spread = Math.min(1, j.spread + Math.abs(st) / (6.2832 * SCRAPE_TURNS)); const l = 0.16 + 0.84 * j.spread;
+        for (const q of [b - 1, b, b + 1]) { const k = (q + NB) % NB; j.bins[k] = Math.max(j.bins[k], l); }
+        j.path.push([j.scrA, l]); if (j.path.length > 600) j.path.shift();
+        if (j.spread >= 1) { j.bins.fill(1); j.stage = 'sheet'; j.auto = 0; return; } }
+      else { j.egg = Math.min(1, j.egg + Math.abs(st) / (6.2832 * EGG_TURNS)); const l = 0.18 + 0.78 * j.egg;
+        for (const q of [b - 1, b, b + 1]) { const k = (q + NB) % NB; j.eggBins[k] = Math.max(j.eggBins[k], l); }
+        j.eggPath.push([j.scrA, l]); if (j.eggPath.length > 400) j.eggPath.shift();
+        if (j.egg >= 1) { j.eggBins.fill(0.96); j.stage = 'egged'; j.auto = 0; return; } }
+    }
+  }
+  const scraping = j => !!j && (j.auto > 0 || (G.drag && G.drag.scrape));
+  // 竹蜻蜓：在用的时候一端抵着圆心，横板搭在面糊上像指针一样转；不用的时候斜靠在饼铛右下沿
+  function drawScraper(c, g, j) {
+    const kr = g.ry / g.rx, R = g.rx * 0.86;
+    let a = 0, x0, y0, x1, y1;
+    if (scraping(j)) { a = j.scrA; x0 = g.cx; y0 = g.cy; x1 = g.cx + Math.cos(a) * R * 1.04; y1 = g.cy + Math.sin(a) * R * 1.04 * kr; }
+    else {   // 放回原位：横搭在饼铛右下沿，和饼不打架
+      const t = 0.62, cx = g.cx + Math.cos(t) * g.rx * 0.98, cy = g.cy + Math.sin(t) * g.ry * 0.98, tx = -Math.sin(t) * g.rx, ty = Math.cos(t) * g.ry, tl = Math.hypot(tx, ty), L = g.rx * 0.3;
+      x0 = cx - tx / tl * L; y0 = cy - ty / tl * L; x1 = cx + tx / tl * L; y1 = cy + ty / tl * L; a = Math.atan2(ty, tx);
+    }
+    const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+    c.save(); c.lineCap = 'round';
+    c.strokeStyle = 'rgba(40,30,25,.25)'; c.lineWidth = 6; c.beginPath(); c.moveTo(x0 + 2, y0 + 3); c.lineTo(x1 + 2, y1 + 3); c.stroke();
+    c.strokeStyle = '#a8773e'; c.lineWidth = 5; c.beginPath(); c.moveTo(x0, y0); c.lineTo(x1, y1); c.stroke();
+    c.strokeStyle = '#d9a866'; c.lineWidth = 2.6; c.beginPath(); c.moveTo(x0, y0 - 1); c.lineTo(x1, y1 - 1); c.stroke();
+    // 竖着的把手：从横板中间立起来
+    const hx = mx + Math.cos(a + 1.57) * 3, hy = my - 15;
+    c.strokeStyle = '#a8773e'; c.lineWidth = 4; c.beginPath(); c.moveTo(mx, my); c.lineTo(hx, hy); c.stroke();
+    c.strokeStyle = '#e0b476'; c.lineWidth = 1.8; c.beginPath(); c.moveTo(mx - 0.8, my); c.lineTo(hx - 0.8, hy); c.stroke();
+    c.restore();
+  }
+
   // 料真的铺在饼上：生菜盖下半边，薄脆或油条横在中间，肉一段段排开，最后葱花香菜各撒一小片
   const TOP_ORDER = ['lettuce', 'crisp', 'youtiao', 'potato', 'floss', 'chicken', 'loin', 'ham', 'scallion', 'cilantro'];
   function paintToppings(c, j, R) {
@@ -219,6 +276,11 @@ export function createShop2(K) {
     c.restore();
   }
 
+  function cardTag(c, t, dot, x, y, k) {
+    const fs = 9 * k; c.font = `${fs}px -apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif`; const tw = c.measureText(t).width;
+    c.fillStyle = dot; c.beginPath(); c.arc(x - tw / 2 - 2, y, 3.2 * k, 0, 7); c.fill(); c.strokeStyle = 'rgba(75,66,72,.45)'; c.lineWidth = 0.7; c.stroke();
+    K.label(c, t, x + 3 * k, y, fs, C.ink);
+  }
   // 单子卡上的一杯：豆浆杯身黄色带豆子，牛奶杯身蓝色带奶滴
   function paintCup(c, k, x, y, s) {
     c.save(); c.translate(x, y);
@@ -245,9 +307,26 @@ export function createShop2(K) {
       c.save(); c.beginPath(); c.arc(0, 0, r * 1.06, 0, 7); c.clip(); c.fillStyle = coat === 'white' ? '#f8f0de' : '#4e2816';
       c.beginPath(); c.moveTo(-r * 1.2, r * 1.2); c.lineTo(-r * 1.2, -r * 0.05); for (let q = 0; q <= 6; q++) c.lineTo(-r * 1.2 + q * r * 0.4, -r * 0.05 + (q % 2 ? r * 0.22 : -r * 0.08)); c.lineTo(r * 1.2, r * 1.2); c.fill(); c.restore(); }
     if (coat === 'burnt') { c.fillStyle = 'rgba(60,30,12,.85)'; c.beginPath(); c.arc(0, 0, r * 1.08, 0, 7); c.fill(); }
-    if (coat === 'rock') { c.fillStyle = 'rgba(242,184,74,.3)'; c.beginPath(); c.arc(0, 0, r * 1.1, 0, 7); c.fill(); }
-    if (coat) { c.fillStyle = 'rgba(255,255,255,.75)'; c.beginPath(); c.ellipse(-r * 0.35, -r * 0.4, r * 0.28, r * 0.12, -0.7, 0, 7); c.fill(); }
+    if (coat === 'rock') {   // 冰糖：果子本色外面一层透亮的糖壳，边上一圈亮、顶上一道大高光
+      c.fillStyle = 'rgba(255,214,120,.22)'; c.beginPath(); c.arc(0, 0, r * 1.14, 0, 7); c.fill();
+      c.strokeStyle = 'rgba(255,236,180,.95)'; c.lineWidth = Math.max(0.8, r * 0.12); c.beginPath(); c.arc(0, 0, r * 1.1, 0, 7); c.stroke();
+      c.fillStyle = 'rgba(255,255,255,.9)'; c.beginPath(); c.ellipse(-r * 0.38, -r * 0.42, r * 0.36, r * 0.15, -0.7, 0, 7); c.fill();
+      c.beginPath(); c.arc(r * 0.5, r * 0.45, r * 0.1, 0, 7); c.fill();
+    } else if (coat) { c.fillStyle = 'rgba(255,255,255,.7)'; c.beginPath(); c.ellipse(-r * 0.35, -r * 0.4, r * 0.28, r * 0.12, -0.7, 0, 7); c.fill(); }
     c.restore();
+  }
+  // 点缀：酱线三层（深边、浅边、本色），落在什么颜色上都看得清；碎果仁带深色描边
+  const DECO_COL = { cream: '#f2a81d', matcha: '#2d6a1e' };
+  function decoLine(c, k, pts, w) {
+    c.lineCap = 'round'; c.lineJoin = 'round';
+    const path = () => { c.beginPath(); pts.forEach(([x, y], i) => c[i ? 'lineTo' : 'moveTo'](x, y)); };
+    path(); c.strokeStyle = 'rgba(60,32,14,.75)'; c.lineWidth = w + 2.6; c.stroke();
+    path(); c.strokeStyle = '#fff8e8'; c.lineWidth = w + 1.3; c.stroke();
+    path(); c.strokeStyle = DECO_COL[k]; c.lineWidth = w; c.stroke();
+  }
+  function nutChip(c, x, y, s, a) {
+    c.save(); c.translate(x, y); c.rotate(a); c.fillStyle = '#e2b26c'; c.strokeStyle = '#5a3414'; c.lineWidth = Math.max(0.6, s * 0.22);
+    c.beginPath(); c.moveTo(-s, -s * 0.6); c.lineTo(s * 0.9, -s * 0.8); c.lineTo(s * 0.7, s * 0.7); c.lineTo(-s * 0.8, s * 0.6); c.closePath(); c.fill(); c.stroke(); c.restore();
   }
   // 一整串：tip 是签尖那头，dir 是从签尖指向把手的方向；fruit[0] 在签尖
   function paintSkewer(c, f, tx, ty, dx, dy, r) {
@@ -270,17 +349,16 @@ export function createShop2(K) {
       }
       if (f.deco === 'cream' || f.deco === 'matcha' || f.deco === 'nuts') {
         const L = r * 1.3 + 3 * r * 2.3;
-        if (f.deco === 'nuts') { c.fillStyle = '#d8a868'; for (let q = 0; q < 16; q++) { const d = rnd01(q) * L, o = (rnd01(q + 30) - 0.5) * r * 2.4; c.fillRect(tx + ux * d - uy * o, ty + uy * d + ux * o, r * 0.3, r * 0.25); } }
-        else { c.strokeStyle = f.deco === 'cream' ? '#f6d24a' : '#7fbf3f'; c.lineWidth = r * 0.3; c.lineCap = 'round'; c.beginPath();
-          for (let q = 0; q <= 20; q++) { const d = r * 0.4 + q / 20 * L, o = Math.sin(q * 1.7) * r * 1.1; c[q ? 'lineTo' : 'moveTo'](tx + ux * d - uy * o, ty + uy * d + ux * o); } c.stroke(); }
+        if (f.deco === 'nuts') { for (let q = 0; q < 14; q++) { const d = rnd01(q) * L, o = (rnd01(q + 30) - 0.5) * r * 2.2; nutChip(c, tx + ux * d - uy * o, ty + uy * d + ux * o, r * 0.24, q); } }
+        else { const pts = []; for (let q = 0; q <= 20; q++) { const d = r * 0.4 + q / 20 * L, o = Math.sin(q * 1.7) * r * 1.1; pts.push([tx + ux * d - uy * o, ty + uy * d + ux * o]); } decoLine(c, f.deco, pts, Math.max(1.4, r * 0.34)); }
       }
       return;
     }
     f.fruits.forEach((k, i) => {
       const step = r * 2.05, x = tx + ux * (r + i * step), y = ty + uy * (r + i * step);
       paintFruit(c, k, x, y, k === 'blueberry' ? r * 0.8 : k === 'hawthorn' ? r * 0.9 : r, coat);
-      if (f.deco === 'nuts') { c.fillStyle = '#d8a868'; for (let q = 0; q < 6; q++) { c.fillRect(x + (rnd01(i * 9 + q) - 0.5) * r * 1.5, y + (rnd01(i * 5 + q + 1) - 0.5) * r * 1.5, r * 0.25, r * 0.2); } }
-      if (f.deco === 'cream' || f.deco === 'matcha') { c.strokeStyle = f.deco === 'cream' ? '#f6d24a' : '#7fbf3f'; c.lineWidth = r * 0.22; c.beginPath(); c.moveTo(x - r * 0.8, y - r * 0.3); c.quadraticCurveTo(x, y + r * 0.6, x + r * 0.8, y - r * 0.2); c.stroke(); }
+      if (f.deco === 'nuts') for (let q = 0; q < 5; q++) nutChip(c, x + (rnd01(i * 9 + q) - 0.5) * r * 1.4, y + (rnd01(i * 5 + q + 1) - 0.5) * r * 1.4, r * 0.2, q);
+      if (f.deco === 'cream' || f.deco === 'matcha') { const pts = []; for (let q = 0; q <= 8; q++) { const t = q / 8; pts.push([x - r * 0.85 + t * r * 1.7, y - r * 0.25 + Math.sin(t * Math.PI) * r * 0.75]); } decoLine(c, f.deco, pts, Math.max(1.3, r * 0.32)); }
     });
   }
   function drawTopIcon(c, k, x, y, w, h) {
@@ -291,16 +369,27 @@ export function createShop2(K) {
     if (which === 'front') return drawFront(c);
     const an = AN();
     // 饼铛
+    if (!S.jb || (G.drag && G.drag.moved && !G.drag.scrape && G.drag.src.type === 'jb')) drawScraper(c, an.griddle, null);
     if (S.jb && !(G.drag && G.drag.moved && !G.drag.scrape && G.drag.src.type === 'jb')) {
-      const g = an.griddle, j = S.jb, sq = j.flipAnim ? Math.sin(j.flipAnim / 0.3 * Math.PI) : 0;
-      c.save(); c.translate(g.cx, g.cy); c.scale(1, 1 - sq * 0.8); c.translate(-g.cx, -g.cy - sq * 10);
-      drawCrepe(c, j, g.cx, g.cy, g.rx, g.ry); c.restore();
+      const g = an.griddle, j = S.jb;
+      // 翻面：前半程掀起原来那面、压扁，后半程翻过来的那面落下
+      const ph = j.flipAnim ? 1 - j.flipAnim / 0.3 : 1, lift = j.flipAnim ? Math.sin(ph * Math.PI) * 16 : 0, sy = j.flipAnim ? Math.max(0.06, Math.abs(Math.cos(ph * Math.PI))) : 1;
+      c.save(); c.translate(g.cx, g.cy - lift); c.scale(1, sy); c.translate(-g.cx, -g.cy);
+      drawCrepe(c, j.flipAnim && ph < 0.5 ? Object.assign({}, j, { flipped: false }) : j, g.cx, g.cy, g.rx, g.ry); c.restore();
+      drawScraper(c, g, j);
       const a = jbSide(j.tA, JB.A_OK, JB.A_BURN), b = jbSide(j.tB, JB.B_OK, JB.B_BURN);
       if (j.stage !== 'blob' && j.stage !== 'spread') {   // 两面熟没熟，和第一家锅里那根小条一样
         const seg = (dx, q) => { c.fillStyle = q === 'raw' ? '#b9aea4' : q === 'ok' ? '#9db68c' : '#3b302b'; K.rr(c, g.cx + dx, g.cy + g.ry + 4, 14, 4, 2); c.fill(); };
         seg(-16, a); seg(2, j.flipped ? b : 'raw');
       }
       if (a === 'burnt' || b === 'burnt' || j.tA > JB.A_BURN - 2 || j.tB > JB.B_BURN - 2) K.drawSmoke(c, g.cx, g.cy - 6, 34, G.clock, 1);
+      // 划圈时手盖在饼上、手掌在饼下面：进度条放在饼铛上沿
+      if (scraping(j) && (j.stage === 'blob' || j.stage === 'spread' || (j.eggDrop && j.egg < 1))) {
+        const sp = j.stage === 'blob' || j.stage === 'spread', v = sp ? j.spread : j.egg, bw = 110, bx = g.cx - bw / 2, by = g.cy - g.ry - 16;
+        c.fillStyle = 'rgba(255,253,249,.95)'; K.rr(c, bx - 8, by - 17, bw + 16, 30, 9); c.fill();
+        K.label(c, sp ? '摊开面糊' : '抹开蛋液', g.cx, by - 7, 10, C.ink);
+        c.fillStyle = '#e8e0d6'; K.rr(c, bx, by, bw, 6, 3); c.fill(); c.fillStyle = '#7cc45a'; K.rr(c, bx, by, Math.max(6, bw * v), 6, 3); c.fill();
+      }
       // 现在到哪一步：饼铛下沿一块小牌子
       const hint = stepHint(j); c.font = '11px -apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif'; const tw = c.measureText(hint).width;
       c.fillStyle = 'rgba(255,253,249,.92)'; K.rr(c, g.cx - tw / 2 - 7, g.cy + g.ry + 10, tw + 14, 18, 9); c.fill();
@@ -333,9 +422,11 @@ export function createShop2(K) {
     // 草靶上插着的：签子往下扎进草里，果子在上头
     strawSlots().map(i => [i, an.straw[i]]).sort((u, v) => u[1].base[1] - v[1].base[1]).forEach(([i, a]) => {
       const f = S.straw[i]; if (!f || (dragging('straw') && G.drag.src.i === i)) return;
-      const ux = a.up[0] - a.base[0], uy = a.up[1] - a.base[1], tip = [a.base[0] + ux * 1.75, a.base[1] + uy * 1.75];
-      paintSkewer(c, f, tip[0], tip[1], a.base[0] - tip[0] + ux * 0.1, a.base[1] - tip[1] + uy * 0.1, f.premium ? 7.2 : 8);
+      const q = strawGeom(i, f); paintSkewer(c, f, q.tip[0], q.tip[1], q.dx, q.dy, q.r);
     });
+    potDecor(c);
+    // 点缀的小字：贴在碟子下沿
+    for (const [k, t] of [['nuts', '果仁'], ['cream', '奶油'], ['matcha', '抹茶']]) { const m = SP()['deco_' + k]; tag(c, t, m.x + m.w / 2, m.y + m.h - 5); }
     // 杯垫上的杯子
     for (const k in S.cups) { const cu = S.cups[k]; if (!cu || (dragging('cup') && G.drag.src.k === k)) continue;
       const a = an.cups[k].p; K.drawParts(c, [K.part(cu.fill >= 1 ? 'd_cup_' + cu.kind : 'd_cup_empty', a[0], a[1])]);
@@ -349,6 +440,39 @@ export function createShop2(K) {
   function ring(c, x, y, f, col) {
     c.lineWidth = 3; c.strokeStyle = 'rgba(75,66,72,.18)'; c.beginPath(); c.arc(x, y, 7, 0, 7); c.stroke();
     c.strokeStyle = col; c.beginPath(); c.arc(x, y, 7, -Math.PI / 2, -Math.PI / 2 + f * 6.283); c.stroke();
+  }
+  // 草靶上的串：签子长度按「果子最高不碰后面的糖锅」来定
+  function strawGeom(i, f) {
+    const a = AN().straw[i], ux = a.up[0] - a.base[0], uy = a.up[1] - a.base[1], ul = Math.hypot(ux, uy);
+    const potY = AN().syrup.rock.p[1] + 18, want = ul * 1.6, L = Math.max(30, Math.min(want, (a.base[1] - potY) / (-uy / ul)));
+    const n = f.premium ? 9.3 : f.fruits.length * 2.05 + 0.8, r = Math.min(f.premium ? 7.2 : 8, L / n);
+    const tip = [a.base[0] + ux / ul * L, a.base[1] + uy / ul * L];
+    return { tip, dx: a.base[0] - tip[0] + ux * 0.1, dy: a.base[1] - tip[1] + uy * 0.1, r };
+  }
+  // 糖锅：锅上方小字；当天没人点的那口盖上盖子；蘸着的那口锅沿亮一圈
+  const coatsOpen = () => G.day <= 1 ? ['rock'] : G.day === 2 ? ['rock', 'white'] : ['rock', 'white', 'dark'];
+  const COAT_NAME = { rock: '冰糖', white: '白巧', dark: '黑巧' };
+  const COAT_DOT = { rock: '#f2b84a', white: '#efe6d2', dark: '#4e2816' };
+  function potDecor(c) {
+    const sy = AN().syrup, open = coatsOpen();
+    for (const k in sy) { const a = sy[k].p;
+      if (!open.includes(k)) {   // 盖子：一只浅灰的圆盖，中间一个小钮
+        c.fillStyle = 'rgba(60,50,45,.25)'; c.beginPath(); c.ellipse(a[0], a[1] + 2, 16, 7, 0, 0, 7); c.fill();
+        const gr = c.createLinearGradient(0, a[1] - 9, 0, a[1] + 4); gr.addColorStop(0, '#e9e6e1'); gr.addColorStop(1, '#a9a39c');
+        c.fillStyle = gr; c.beginPath(); c.ellipse(a[0], a[1] - 1, 15.5, 7.5, 0, Math.PI, 0); c.ellipse(a[0], a[1] - 1, 15.5, 3.5, 0, 0, Math.PI); c.fill();
+        c.fillStyle = '#6d655e'; c.beginPath(); c.ellipse(a[0], a[1] - 8, 3.5, 2, 0, 0, 7); c.fill();
+      }
+      tag(c, COAT_NAME[k], a[0], a[1] - 20, open.includes(k) ? COAT_DOT[k] : null);
+    }
+    const t = S.thl; if (t && t.dipping) { const a = sy[t.dipping].p, z = dipZone(t.dipT), pulse = 0.5 + 0.5 * Math.sin(G.clock * 12);
+      if (z !== 'short') { c.strokeStyle = z === 'ok' ? `rgba(110,200,90,${0.6 + 0.4 * pulse})` : z === 'warn' ? '#f08a24' : '#d8342a'; c.lineWidth = z === 'ok' ? 2.5 + pulse * 1.5 : 3; c.beginPath(); c.ellipse(a[0], a[1], 17 + (z === 'ok' ? pulse : 0), 8, 0, 0, 7); c.stroke(); } }
+  }
+  const dipZone = t => t < THL.DIP_OK ? 'short' : t < THL.DIP_BURN - 0.8 ? 'ok' : t < THL.DIP_BURN ? 'warn' : 'burnt';
+  function tag(c, t, x, y, dot) {
+    c.font = '10px -apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif'; const tw = c.measureText(t).width + (dot ? 8 : 0);
+    c.fillStyle = 'rgba(255,253,249,.92)'; K.rr(c, x - tw / 2 - 4, y - 7, tw + 8, 14, 7); c.fill();
+    if (dot) { c.fillStyle = dot; c.beginPath(); c.arc(x - tw / 2 + 3, y, 3, 0, 7); c.fill(); c.strokeStyle = 'rgba(75,66,72,.35)'; c.lineWidth = 0.6; c.stroke(); }
+    K.label(c, t, x + (dot ? 4 : 0), y, 10, C.ink);
   }
   const strawSlots = () => strawCap() >= 4 ? [0, 1, 2, 3] : [0, 2];
   // 正在做的串画成什么样（裹过糖的带糖衣）
@@ -376,7 +500,7 @@ export function createShop2(K) {
   }
 
   /* ---------- 单子卡上的小图 ---------- */
-  function cellH(f) { return f.t === 'jb' ? 24 + 18 * Math.ceil(jbIcons(f).length / 2) : f.t === 'balls' ? 28 : f.t === 'thl' ? (f.premium ? 58 : 18 + 12 * f.fruits.length) : f.t === 'soy' || f.t === 'milk' ? 32 : 26; }
+  function cellH(f) { return f.t === 'jb' ? 24 + 18 * Math.ceil(jbIcons(f).length / 2) : f.t === 'balls' ? 28 : f.t === 'thl' ? (f.premium ? 70 : 30 + 12 * f.fruits.length) : f.t === 'soy' || f.t === 'milk' ? 32 : 26; }
   const cardW = (w, stack) => stack ? 54 : 42;
   const jbIcons = f => [f.crisp === 'youtiao' ? 'youtiao' : 'crisp', ...f.adds, f.scallion ? 'scallion' : null, f.cilantro ? 'cilantro' : null, 'sauce_' + f.sauce].filter(Boolean);
   function drawIcon(c, f, cx, cy, w, h) {
@@ -390,9 +514,11 @@ export function createShop2(K) {
       icons.forEach((k, i) => { const col = i % 2, row = (i / 2) | 0, last = i === icons.length - 1 && col === 0;
         paintIcon(c, k, last ? cx : cx + (col ? iw / 2 : -iw / 2), top + 22 + ih * (row + 0.5), Math.min(iw, ih * 1.25) * 0.95); });
     }
-    if (f.t === 'thl') { const r = Math.min(w * 0.17, f.premium ? 7 : 6.2) * (h / cellH(f) > 1.1 ? 1.15 : 1);
-      if (f.premium) paintSkewer(c, f, cx, cy - h / 2 + r * 1.2 + 1, 0, h - r * 1.2 - 3, Math.min(r, (h - 6) / 10.5));
-      else paintSkewer(c, f, cx, cy - h / 2 + r + 2, 0, h - r - 4, r); }
+    if (f.t === 'thl') {   // 一串竖着画，底下一个小牌写糖衣（带色点）
+      const k = h / cellH(f), sh = h - 13 * k, r = Math.min(w * 0.17, f.premium ? 7 : 6.2) * (k > 1.1 ? 1.15 : 1);
+      if (f.premium) paintSkewer(c, f, cx, cy - h / 2 + r * 1.2 + 1, 0, sh - r * 1.2 - 3, Math.min(r, (sh - 6) / 10.5));
+      else paintSkewer(c, f, cx, cy - h / 2 + r + 2, 0, sh - r - 4, r);
+      cardTag(c, COAT_NAME[f.coat], COAT_DOT[f.coat], cx, cy + h / 2 - 6 * k, Math.min(1.15, k)); }
     if (f.t === 'soy' || f.t === 'milk') paintCup(c, f.t, cx, cy, Math.min(w, h) * 0.9);
   }
 
@@ -409,7 +535,7 @@ export function createShop2(K) {
       if (j.stage === 'blob' || j.stage === 'spread' || (j.eggDrop && j.egg < 1)) { scrape = { a: angAt(x, y), moved: 0 }; G.drag = { food: { t: 'jbraw' }, src: { type: 'jb' }, x, y, moved: false, scrape: true }; return true; }
       G.drag = { food: { t: 'jbraw' }, src: { type: 'jb' }, x, y, moved: false, jbTap: true }; return true;
     }
-    if (K.inRect(x, y, pad(sp.bin2_batter, 2))) { if (S.jb) fx(x, y - 30, '饼铛上已经有一张了', C.bad); else S.jb = { stage: 'blob', spread: 0, egg: 0, eggDrop: false, tA: 0, tB: 0, flipped: false, sauce: null, crisp: null, adds: [], scallion: false, cilantro: false, seed: Math.random() * 6 }; return true; }
+    if (K.inRect(x, y, pad(sp.bin2_batter, 2))) { if (S.jb) fx(x, y - 30, '饼铛上已经有一张了', C.bad); else S.jb = { stage: 'blob', scrA: -1.57, auto: 0, spread: 0, egg: 0, eggDrop: false, tA: 0, tB: 0, flipped: false, sauce: null, crisp: null, adds: [], scallion: false, cilantro: false, seed: Math.random() * 6 }; return true; }
     if (K.inRect(x, y, pad(sp.bin2_egg, 2))) {
       if (!S.jb) fx(x, y - 30, '先倒面糊', C.bad); else if (S.jb.stage === 'blob' || S.jb.stage === 'spread') fx(x, y - 30, '先把面糊摊开', C.bad);
       else if (S.jb.eggDrop) fx(x, y - 30, '蛋已经打了', C.bad); else S.jb.eggDrop = true; return true; }
@@ -435,14 +561,15 @@ export function createShop2(K) {
     for (const k of FRUITS) if (K.inRect(x, y, pad(sp['fruit_' + k], 1))) { thlFruit(k, x, y); return true; }
     for (const k of ['nuts', 'cream', 'matcha']) if (K.inRect(x, y, pad(sp['deco_' + k], 2))) { thlDeco(k, x, y); return true; }
     for (const i of strawSlots()) { const a = AN().straw[i], f = S.straw[i]; if (!f) continue;
-      const tx = a.base[0] + (a.up[0] - a.base[0]) * 1.3, ty = a.base[1] + (a.up[1] - a.base[1]) * 1.3;
-      if (Math.abs(x - tx) < 11 && Math.abs(y - ty) < 30) { G.drag = { food: f, src: { type: 'straw', i }, x, y, moved: false }; return true; } }
+      const q = strawGeom(i, f), mx = (q.tip[0] + a.base[0]) / 2;
+      if (Math.abs(x - mx) < 12 && y > q.tip[1] - q.r * 1.5 && y < a.base[1] + 4) { G.drag = { food: f, src: { type: 'straw', i }, x, y, moved: false }; return true; } }
     if (K.inRect(x, y, pad(sp.skewerBoard, 0))) {
       if (!S.thl) fx(x, y - 30, '点果碗，往签子上串', C.mute);
       else G.drag = { food: { t: 'thlRaw' }, src: { type: 'thl' }, x, y, moved: false, thlTap: true };
       return true;
     }
-    if (K.inRect(x, y, pad(sp.syrupWarmer, 0))) { fx(x, y - 30, S.thl ? '把签子拖进糖锅里按住' : '先串一串', C.mute); return true; }
+    if (K.inRect(x, y, pad(sp.syrupWarmer, 0))) { const k = potAt(x, y), open = coatsOpen();
+      fx(x, y - 30, k && !open.includes(k) ? `${COAT_NAME[k]}第 ${k === 'white' ? 2 : 3} 天才有人点` : S.thl ? '把签子拖进糖锅里按住' : '先串一串', C.mute); return true; }
     if (K.inRect(x, y, pad(sp.straw, 0))) { fx(x, y - 30, '做好的糖葫芦插在这里', C.mute); return true; }
     // 饮料
     for (const k of ['a', 'b', 'c']) { const cu = S.cups[k], a = AN().cups[k].p;
@@ -475,8 +602,9 @@ export function createShop2(K) {
   // 糖锅：拿着的签子尖在手指上方，按签子尖算在不在锅里
   function potAt(x, y) {
     const sy = AN().syrup;
-    for (const k in sy) { const a = sy[k]; if (((x - a.p[0]) / (a.sx * 0.5)) ** 2 + ((y - a.p[1]) / (a.sy * 0.75)) ** 2 < 1) return k; }
-    return null;
+    let best = null, bd = 1e9;
+    for (const k in sy) { const a = sy[k].p, d = Math.hypot(x - a[0], (y - a[1]) * 1.4); if (d < 26 && d < bd) { bd = d; best = k; } }
+    return best;
   }
   const tipXY = (x, y) => [x, y - 10];
   function thlToStraw(x, y) {
@@ -488,23 +616,23 @@ export function createShop2(K) {
   function move(x, y) {
     const d = G.drag;
     if (d && d.src.type === 'thl' && S.thl && !S.thl.coat && (d.moved || Math.hypot(x - d.x, y - d.y) > 7)) {
-      const k = potAt(...tipXY(x, y)), t = S.thl;
-      if (k !== t.dipping) { if (k && k !== t.lastPot) t.dipT = 0; if (k) t.lastPot = k; t.dipping = k; }
+      let k = potAt(...tipXY(x, y)); const t = S.thl;
+      if (k && !coatsOpen().includes(k)) k = null;
+      if (k !== t.dipping) { if (k && k !== t.lastPot) { t.dipT = 0; t.buzzed = false; } if (k) t.lastPot = k; t.dipping = k; }
       return;
     }
     if (!d || !d.scrape || !S.jb) return;
-    const a = angAt(x, y); let da = a - scrape.a; if (da > Math.PI) da -= 6.283; if (da < -Math.PI) da += 6.283; scrape.a = a;
-    const j = S.jb, turn = Math.abs(da) / 6.283;
-    if (j.stage === 'blob' || j.stage === 'spread') { j.stage = 'spread'; j.spread = Math.min(1, j.spread + turn / SCRAPE_TURNS); if (j.spread >= 1) j.stage = 'sheet'; }
-    else if (j.eggDrop && j.egg < 1) { j.egg = Math.min(1, j.egg + turn / EGG_TURNS); if (j.egg >= 1) j.stage = 'egged'; }
+    const j = S.jb, a = angAt(x, y);
+    if (!scrape.started) { scrape.started = true; j.scrA = a; j.auto = 0; }   // 手指一动，刮板先转到手指那个方向
+    let da = a - j.scrA; da = ((da + Math.PI) % 6.2832 + 6.2832) % 6.2832 - Math.PI;
+    if (Math.abs(da) > 0.002) sweep(j, da * 0.7);
     d.keepScrape = true;
   }
   // 没拖动就松手 = 点了一下
   function tap(d, x, y) {
     if (d.scrape && !d.keepScrape) {
       const j = S.jb; if (!j) return true;
-      if (j.stage === 'blob' || j.stage === 'spread') { j.stage = 'spread'; j.spread = Math.min(1, j.spread + TAP_SPREAD); if (j.spread >= 1) j.stage = 'sheet'; }
-      else if (j.eggDrop && j.egg < 1) { j.egg = Math.min(1, j.egg + TAP_EGG); if (j.egg >= 1) j.stage = 'egged'; }
+      if (j.stage === 'blob' || j.stage === 'spread' || (j.eggDrop && j.egg < 1)) j.auto = Math.min(6.2832 * 2, (j.auto || 0) + 6.2832);   // 点一下：刮板自己转一整圈
       return true;
     }
     if (d.jbTap) {
@@ -582,12 +710,13 @@ export function createShop2(K) {
   function dropExtra(d, x, y) {
     if (d.src.type === 'thl' && S.thl) {
       const t = S.thl, k = potAt(...tipXY(x, y));
+      if (k && !coatsOpen().includes(k)) { t.dipping = null; return fx(x, y - 40, `这锅${COAT_NAME[k]}今天还没人点`, C.mute), true; }
       if (k) {
         t.dipping = null;
         if (t.coat) return fx(x, y - 40, '已经裹过糖了', C.bad), true;
         if (t.flat && !t.topper) return fx(x, y - 40, '先铺草莓或蓝莓', C.bad), true;
-        if (t.dipT < THL.DIP_OK) { t.dipT = 0; return fx(x, y - 40, '没挂上糖，按住多泡一会儿', C.bad), true; }
-        t.coat = k; t.coatQ = t.dipT > THL.DIP_BURN ? 'burnt' : 'ok'; t.dipT = 0;
+        if (t.dipT < THL.DIP_OK) { t.dipT = 0; t.buzzed = false; return fx(x, y - 40, '没挂上糖，按住多泡一会儿', C.bad), true; }
+        t.coat = k; t.coatQ = t.dipT > THL.DIP_BURN ? 'burnt' : 'ok'; t.dipT = 0; t.buzzed = false;
         if (t.coatQ === 'burnt') fx(x, y - 40, '泡太久，熬糊了', C.bad);
         return true;
       }
@@ -611,13 +740,18 @@ export function createShop2(K) {
     if (f.t === 'thlRaw' && S.thl) {
       const t = S.thl, [tx, ty] = tipXY(x, d.y);
       paintSkewer(c, thlLook(t), tx, ty, 0, -96, 8);
-      if (t.dipping) {   // 蘸糖的时候：锅边一根小条，绿的那段松手正好
-        const a = AN().syrup[t.dipping].p, bw = 52, bx = a[0] - bw / 2, by = a[1] + 22, f = Math.min(1, t.dipT / THL.MAX);
-        c.fillStyle = 'rgba(255,253,249,.92)'; K.rr(c, bx - 3, by - 3, bw + 6, 10, 5); c.fill();
-        c.fillStyle = '#e8e0d6'; c.fillRect(bx, by, bw, 4);
-        c.fillStyle = '#9db68c'; c.fillRect(bx + bw * THL.DIP_OK / THL.MAX, by, bw * (THL.DIP_BURN - THL.DIP_OK) / THL.MAX, 4);
-        c.fillStyle = C.ink; c.fillRect(bx + bw * f - 1, by - 2, 2, 8);
+      if (t.dipping) {   // 蘸糖的时候：三口锅正上方一条大计时条（离手指九十来像素，拇指挡不住），绿的那段松手正好
+        const a = AN().syrup[t.dipping].p, mid = AN().syrup.white.p, bw = 150, bx = mid[0] - bw / 2, by = a[1] - 92, f = Math.min(1, t.dipT / THL.MAX), z = dipZone(t.dipT);
+        c.save(); c.shadowColor = 'rgba(60,40,30,.25)'; c.shadowBlur = 6; c.fillStyle = 'rgba(255,253,249,.96)'; K.rr(c, bx - 8, by - 20, bw + 16, 36, 10); c.fill(); c.restore();
+        K.label(c, z === 'short' ? `${COAT_NAME[t.dipping]}：再泡一会儿` : z === 'ok' ? '松手正好' : z === 'warn' ? '快松手' : '熬糊了', mid[0], by - 9, 11, z === 'ok' ? '#3f8a2c' : z === 'short' ? C.ink : '#c8402a');
+        c.fillStyle = '#e8e0d6'; K.rr(c, bx, by, bw, 8, 4); c.fill();
+        const zx = v => bx + bw * v / THL.MAX;
+        c.fillStyle = '#7cc45a'; c.fillRect(zx(THL.DIP_OK), by, zx(THL.DIP_BURN - 0.8) - zx(THL.DIP_OK), 8);
+        c.fillStyle = '#f0a040'; c.fillRect(zx(THL.DIP_BURN - 0.8), by, zx(THL.DIP_BURN) - zx(THL.DIP_BURN - 0.8), 8);
+        c.fillStyle = '#d8524a'; c.fillRect(zx(THL.DIP_BURN), by, bx + bw - zx(THL.DIP_BURN), 8);
+        c.fillStyle = C.ink; K.rr(c, bx + bw * f - 2, by - 4, 4, 16, 2); c.fill();
         if (t.dipT > THL.DIP_BURN) K.drawSmoke(c, a[0], a[1] - 4, 20, G.clock, 1);
+        if (z === 'ok' && !t.buzzed) { t.buzzed = true; try { navigator.vibrate && navigator.vibrate(15); } catch (e) {} }
       }
       return true;
     }
@@ -628,5 +762,5 @@ export function createShop2(K) {
   }
   const occIds = ['griddle', 'fryer', 'sauce_sweet', 'sauce_spicy'];
   return { reset, update, genOrder, priceOf, timeOf, matches, fryNeed, busyCap, busyNow, spawnGap, drawStatic, drawDynamic, cellH, cardW, drawIcon,
-    down, move, tap, consume, foodReady, servedFood, dropExtra, drawHeld, occIds, state: () => S, list: SHOP2_LIST, consts: { JB, FRY, THL, FILL } };
+    down, move, tap, consume, foodReady, servedFood, dropExtra, drawHeld, occIds, state: () => S, list: SHOP2_LIST, consts: { JB, FRY, THL, FILL }, paintSkewer };
 }

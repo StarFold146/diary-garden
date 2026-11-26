@@ -767,5 +767,5 @@ loadSprites().then(() => {
   showTitle();
   // 本机测试用的口子：只有带 ?test=1 才挂
   if (qs.get('test') === '1') window.__stall = { G, spawn, startDay, endDay, addToPan, tick: sec => { for (let i = 0; i < sec * 30; i++) update(1 / 30); },
-    toScreen: (x, y) => [OX + x * S, OY + y * S], SP: () => SP, AN: () => AN, itemXY, S2: () => S2.state(), switchShop, showShop: () => showShop(showTitle), panMode: () => panGL(AN.pan1By.l.es).mode };
+    toScreen: (x, y) => [OX + x * S, OY + y * S], SP: () => SP, AN: () => AN, itemXY, S2: () => S2.state(), S2mod: () => S2, switchShop, showShop: () => showShop(showTitle), panMode: () => panGL(AN.pan1By.l.es).mode };
 });
