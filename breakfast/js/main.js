@@ -32,6 +32,7 @@ const SHOP = [
   { k: 'choco', name: '巧克力口味', desc: '冰淇淋多一种，客人多给点', price: 90 },
   { k: 'fastdrink', name: '快一点的饮料机', desc: '接一杯只要一半时间', price: 70 },
   { k: 'pan2', name: '第二口锅', desc: '旁边再开一口小锅，多两个位置', price: 320, need: 'panL', needName: '大锅' },
+  { k: 'auto', name: '自动化', desc: '煎蛋和肉饼到点自己翻面', price: 520, needAll: true },
 ];
 const PRICE = { egg: 3, bacon: 4, sausage: 4, drink: 3, sushi: 5 };
 const SLOTS1_BY = { s: [[0, 0]], m: [[-0.5, 0.05], [0.5, -0.05]], l: [[-0.45, 0.42], [0.45, 0.42], [-0.45, -0.42], [0.45, -0.42]] }, SLOTS2 = [[-0.5, 0.26], [0.5, -0.26]];
@@ -77,7 +78,7 @@ function switchShop(n) {
 const G = Object.assign(load(), {
   screen: 'loading', t: 0, dayLen: +qs.get('dayLen') || DAY_LEN, closing: false, endT: 0,
   customers: [], spawnT: 1.2, nextId: 1,
-  pans: [{ slots: [null, null, null, null], toss: 0 }, { slots: [null, null], toss: 0 }],
+  pans: [{ slots: [null, null, null, null], toss: 0 }, { slots: [null, null], toss: 0 }], autoArm: [0, 0],
   warm: [null, null], burger: [], sushi: null, ice: null, drinks: [null, null, null],
   stats: null, fx: [], drag: null, clock: 0, pressing: false,
 });
@@ -223,7 +224,7 @@ function fx(x, y, text, col = C.ink) { G.fx.push({ x: Math.max(44, Math.min(W - 
 function startDay() {
   G.t = 0; G.closing = false; G.endT = 0; G.customers = []; G.spawnT = 1.2; G.fx = []; G.drag = null;
   G.pans[0].slots = SLOTS1_BY[panSize()].map(() => null); G.pans[1].slots = [null, null];
-  G.pans.forEach(p => { p.toss = 0; }); G.warm = [null, null];
+  G.pans.forEach(p => { p.toss = 0; }); G.warm = [null, null]; G.autoArm = [0, 0];
   G.burger = []; G.sushi = null; G.ice = null; G.drinks = [null, null, null];
   G.stats = { earned: 0, tips: 0, ran: 0, trashed: 0, served: 0, caught: 0 };
   if (S2) S2.reset();
@@ -242,7 +243,8 @@ function update(dt) {
   if (!G.closing) { G.spawnT -= dt; if (G.spawnT <= 0) G.spawnT = spawn() ? spawnGap() * (.75 + rnd() * .5) : 1; }
   if (G.closing && !G.customers.length) { G.endT += dt; if (G.endT > 1.2) endDay(); }
   if (isS2()) S2.update(dt);
-  else G.pans.forEach((p, pi) => {
+  else autoFlip(dt);
+  if (!isS2()) G.pans.forEach((p, pi) => {
     if (!panOn(pi)) return;
     p.toss = Math.max(0, p.toss - dt);
     for (const it of p.slots) if (it && !it.held) { if (it.down === 'A') it.tA += dt * COOK_SPEED; else it.tB += dt * COOK_SPEED; it.flip = Math.max(0, it.flip - dt); }
@@ -360,11 +362,39 @@ function draw() {
   if (G.drag && G.drag.moved) drawHeld(c, G.drag);
 }
 // 从远到近画：后排的炉子和锅先画，中排的饮料机、冰淇淋柜压在它们前面
-const STATIC = ['STOVE', 'PAN1', 'PAN2', 'WARM', 'drinkMachine', 'iceCase', 'tub_vanilla', 'tub_strawberry', 'tub_matcha', 'TUB4', 'holder_cup', 'holder_cone', 'iceStand',
+const STATIC = ['STOVE', 'PAN1', 'PAN2', 'ARMS', 'WARM', 'drinkMachine', 'iceCase', 'tub_vanilla', 'tub_strawberry', 'tub_matcha', 'TUB4', 'holder_cup', 'holder_cone', 'iceStand',
   'burgerBoard', 'sushiBoard', 'dish_bun', 'dish_cheese', 'dish_lettuce', 'dish_tomato',
   'dish_rice', 'dish_salmon', 'dish_tamago', 'dish_shrimp', 'bin_egg', 'bin_bacon', 'bin_sausage', 'bin_patty', 'trash'];
+// 画一张台面上的图，带一圈柔的暖色光（画在图底下，不挡东西本身）、绕底边中点轻轻晃 ang
+function spGlow(c, id, glow = 0, ang = 0) {
+  const m = SP[id], im = IMG[id]; if (!m || !im) return;
+  if (glow > 0) { const k = c.getTransform().a, far = 4000; c.save(); c.shadowColor = `rgba(255,176,82,${glow})`; c.shadowBlur = (8 + 8 * glow) * k; c.shadowOffsetX = far * k;
+    for (let i = 0; i < 2; i++) c.drawImage(im, m.x - far, m.y, m.w, m.h); c.restore(); }
+  if (!ang) return c.drawImage(im, m.x, m.y, m.w, m.h);
+  c.save(); c.translate(m.x + m.w / 2, m.y + m.h); c.rotate(ang); c.drawImage(im, -m.w / 2, -m.h, m.w, m.h); c.restore();
+}
+// 画一张带铰链（ax, ay）的图，绕铰链转 ang
+function spRot(c, id, ang = 0, dy = 0) { const m = SP[id]; if (!m || !IMG[id]) return; c.save(); c.translate(m.x + m.ax, m.y + m.ay + dy); c.rotate(ang); c.drawImage(IMG[id], -m.ax, -m.ay, m.w, m.h); c.restore(); }
+// 自动化：锅沿上的翻铲臂，翻面时朝锅心压下去再抬起来
+const ARM_T = 0.45;
+function drawArms(c) {
+  if (!has('auto')) return;
+  [['auto_arm1', 0], ['auto_arm2', 1]].forEach(([id, pi]) => {
+    if (!panOn(pi) || !SP[id]) return;
+    const m = SP[id], p = panA(pi), dir = p.cx < m.x + m.ax ? -1 : 1, t = G.autoArm[pi];
+    spRot(c, id, t > 0 ? dir * Math.sin(Math.PI * (1 - t / ARM_T)) * 1.0 : 0);
+  });
+}
+// 到点自己翻：只管煎蛋和肉饼，只翻一次（贴锅那面熟了、另一面还没碰过锅）
+const AUTO_FLIP = { egg: 5, patty: SIDE_OK };
+function autoFlip(dt) {
+  G.autoArm = G.autoArm.map(t => Math.max(0, t - dt));
+  if (!has('auto')) return;
+  G.pans.forEach((p, pi) => { if (!panOn(pi)) return;
+    for (const it of p.slots) if (it && !it.held && AUTO_FLIP[it.kind] && it.down === 'A' && it.tB === 0 && it.tA >= AUTO_FLIP[it.kind] && G.autoArm[pi] === 0) { flipItem(it); G.autoArm[pi] = ARM_T; } });
+}
 function sp(c, id) { const m = SP[id]; if (m && IMG[id]) c.drawImage(IMG[id], m.x, m.y, m.w, m.h); }
-const BACK_N = 4;   // STATIC 里前四个是后排
+const BACK_N = 5;   // STATIC 里前五个是后排
 function drawStatic(c, from = 0, to = STATIC.length) {
   if (from === 0) sp(c, 'counter');
   for (let id of STATIC.slice(from, to)) {
@@ -372,6 +402,7 @@ function drawStatic(c, from = 0, to = STATIC.length) {
     if (id === 'PAN1') id = 'pan1_' + panSize();
     if (id === 'STOVE') id = 'stove_' + panSize();
     if (id === 'PAN2') { if (!has('pan2')) continue; id = 'pan2'; }
+    if (id === 'ARMS') { drawArms(c); continue; }
     if (id === 'WARM') id = 'warm';   // 锅边那列浅盘一直摆着；买了保温位以后才能往上放东西
     sp(c, id);
     if (id === 'trash' && G.drag && G.drag.moved && inRect(G.drag.x, G.drag.y - 24, padR(SP.trash, 6))) { c.fillStyle = 'rgba(255,255,255,.18)'; const m = SP.trash; c.fillRect(m.x, m.y, m.w, m.h * .4); }
@@ -481,6 +512,8 @@ function drawPanDyn(c) {
 }
 function drawDynamic(c, which) {
   if (which === 'back') return drawPanDyn(c);
+  // 自动化：饮料机上的灯，有杯子在接就亮
+  if (has('auto')) sp(c, G.drinks.some(d => d && d.fill < 1) ? 'auto_lamp_on' : 'auto_lamp_off');
   // 饮料
   AN.cups.forEach((a, i) => {
     const d = G.drinks[i]; if (!d || (G.drag && G.drag.moved && G.drag.src.type === 'drink' && G.drag.src.i === i)) return;
@@ -734,14 +767,16 @@ function showShop(back) {
   G.screen = 'shop';
   // 两家各有自己的升级；第一家的单子末尾多一项：开第二家
   const list = isS2() ? S2.list : SHOP.concat(G.unlocked2 ? [] : [{ k: 'unlock2', name: '开第二家：' + SHOP2_NAME, desc: '煎饼果子、糖葫芦、油条糖球、豆浆牛奶', price: UNLOCK2_PRICE }]);
-  const rows = list.map(it => { const own = has(it.k), locked = it.need && !has(it.need), can = G.coins >= it.price && !locked;
-    const btn = own ? '<button class="ghost" disabled>有了</button>' : locked ? `<button class="ghost" disabled>先换${it.needName}</button>` : `<button data-k="${it.k}" ${can ? '' : 'disabled'}>${it.price}</button>`;
+  // 最贵那档要先把这家别的升级都买齐
+  const lockedOf = it => (it.need && !has(it.need)) || (it.needAll && list.some(o => o.k !== it.k && o.k !== 'unlock2' && !has(o.k)));
+  const rows = list.map(it => { const own = has(it.k), locked = lockedOf(it), can = G.coins >= it.price && !locked;
+    const btn = own ? '<button class="ghost" disabled>有了</button>' : locked ? `<button class="ghost" disabled>${it.needAll ? '先买齐别的' : '先换' + it.needName}</button>` : `<button data-k="${it.k}" ${can ? '' : 'disabled'}>${it.price}</button>`;
     return `<li><div class="t"><div class="n">${it.name}</div><div class="d">${it.desc}</div></div>${btn}</li>`; }).join('');
   showPanel(`<h2>小店 · ${SHOP_NAME[G.shop]}</h2><p class="purse">口袋里 ${G.coins}</p><ul class="shop">${rows}</ul>
     <div class="btns"><button class="ghost" id="back">回去</button><button id="next">开摊</button></div>`);
   card.querySelectorAll('button[data-k]').forEach(b => b.onclick = () => {
     const it = list.find(s => s.k === b.dataset.k);
-    if (!it || G.coins < it.price || has(it.k) || (it.need && !has(it.need))) return;
+    if (!it || G.coins < it.price || has(it.k) || lockedOf(it)) return;
     G.coins -= it.price;
     if (it.k === 'unlock2') G.unlocked2 = true; else G.owned[it.k] = true;
     save(); showShop(back);
@@ -762,7 +797,7 @@ document.addEventListener('visibilitychange', () => { last = performance.now(); 
 addEventListener('resize', resize);
 resize();
 requestAnimationFrame(frame);
-S2 = createShop2({ G, fx, C, W, SP: () => SP, AN: () => AN, sp: (c, id) => sp(c, id), part, drawParts, drawFit, label, rr, drawSmoke, inRect, padR, pick, rint, shuffle });
+S2 = createShop2({ G, fx, C, W, spRot: (c, id, a, dy) => spRot(c, id, a, dy), spGlow: (c, id, g, a) => spGlow(c, id, g, a), SP: () => SP, AN: () => AN, sp: (c, id) => sp(c, id), part, drawParts, drawFit, label, rr, drawSmoke, inRect, padR, pick, rint, shuffle });
 loadSprites().then(() => {
   showTitle();
   // 本机测试用的口子：只有带 ?test=1 才挂

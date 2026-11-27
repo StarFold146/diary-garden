@@ -8,6 +8,7 @@ export const SHOP2_LIST = [
   { k: 'tray3', name: '竹托加个位置', desc: '装好袋的煎饼能多放一个', price: 80 },
   { k: 'straw4', name: '草靶多插两串', desc: '做好的糖葫芦能先插四串', price: 90 },
   { k: 'fastUrn', name: '保温桶出得快', desc: '接一杯豆浆牛奶只要一半时间', price: 70 },
+  { k: 'auto', name: '自动化', desc: '摊面糊点一下自己转开，煎饼到点翻面，油条糖球炸好自己捞起', price: 480, needAll: true },
 ];
 const TOPS = ['crisp', 'ham', 'loin', 'chicken', 'lettuce', 'floss', 'potato', 'scallion', 'cilantro'];
 const ADDS = ['ham', 'loin', 'chicken', 'lettuce', 'floss', 'potato'];
@@ -84,10 +85,48 @@ export function createShop2(K) {
     if (j && j.flipAnim) j.flipAnim = Math.max(0, j.flipAnim - dt);
     if (j && j.auto > 0) { const st = Math.min(j.auto, dt * 6.2832 / 0.55); j.auto -= st; sweep(j, st); }
     for (const it of S.fry) if (!it.held) it.t += dt;
+    autoStep(dt);
     if (S.thl && S.thl.dipping && !(G.drag && G.drag.src.type === 'thl')) S.thl.dipping = null;
     if (S.thl && S.thl.dipping) S.thl.dipT += dt;
     const ft = has('fastUrn') ? FILL / 2 : FILL;
     for (const k in S.cups) { const cu = S.cups[k]; if (cu && cu.fill < 1) cu.fill = Math.min(1, cu.fill + dt / ft); }
+  }
+
+  /* ---------- 自动化 ---------- */
+  // 饼铛边的翻铲臂、炸锅后面的捞篱：动作发生时各自转一下（秒）
+  const ARM_T = 0.45, LIFT_T = 0.6;
+  S.armT = 0; S.netT = 0;
+  function autoStep(dt) {
+    S.armT = Math.max(0, (S.armT || 0) - dt); S.netT = Math.max(0, (S.netT || 0) - dt);
+    for (const it of S.fry.slice()) if (it.lift != null) { it.lift += dt; if (it.lift >= LIFT_T) { it.lift = null; fryOut(it, null, null); } }
+    if (!has('auto')) return;
+    const j = S.jb;
+    // 煎饼：蛋抹开了、贴锅那面熟了，铲子过来翻
+    if (j && !j.flipped && j.eggDrop && j.egg >= 1 && j.tA >= JB.A_OK && !(G.drag && G.drag.src.type === 'jb')) { j.flipped = true; j.flipAnim = 0.3; S.armT = ARM_T; }
+    // 炸锅：金黄了就捞；油条去竹筐，糖球去白糖盘，没地方就先不捞
+    if (S.netT === 0) for (const it of S.fry) {
+      if (it.held || it.lift != null || fryQ(it.t) !== 'ok') continue;
+      const lifting = k => S.fry.filter(o => o.lift != null && o.kind === k).length;
+      if (it.kind === 'stick' ? S.basket.filter(b => !b).length > lifting('stick') : !S.sugar && !lifting('ball')) { it.lift = 0; S.netT = LIFT_T; break; }
+    }
+  }
+  // 从油锅捞出来：点它和捞篱都走这里；x 为空就是捞篱捞的，不弹字
+  function fryOut(it, x, y) {
+    const say = t => x != null && fx(x, y - 30, t, C.bad);
+    if (it.kind === 'stick') { const i = S.basket.indexOf(null); if (i < 0) return say('竹筐满了'); S.basket[i] = { t: it.t }; }
+    else { if (S.sugar) return say('糖盘上还有一份'); S.sugar = { stage: 'plain' }; }
+    S.fry.splice(S.fry.indexOf(it), 1);
+  }
+  function drawNet(c) {
+    if (!has('auto') || !SP().d_auto_fryBasket) return;
+    // 捞篱：先往锅里探下去，再抬起来回到立着的位置
+    const p = S.netT > 0 ? 1 - S.netT / LIFT_T : 0, m = SP().d_auto_fryBasket, dir = AN().fryer.cx < m.x + m.ax ? -1 : 1;
+    K.spRot(c, 'd_auto_fryBasket', p > 0 ? dir * Math.sin(Math.PI * p) * 1.5 : 0);
+  }
+  function drawJbArm(c) {
+    if (!has('auto') || !SP().d_auto_armJb) return;
+    const p = S.armT > 0 ? 1 - S.armT / ARM_T : 0, g = AN().griddle, m = SP().d_auto_armJb, dir = g.cx > m.x + m.ax ? 1 : -1;
+    K.spRot(c, 'd_auto_armJb', p > 0 ? dir * Math.sin(Math.PI * p) * 1.0 : 0);
   }
 
   /* ---------- 画 ---------- */
@@ -95,8 +134,48 @@ export function createShop2(K) {
   function staticIds() { return Object.keys(SP()).filter(id => id !== 'counter' && !id.startsWith('d_')); }
   function drawStatic(c, which) {
     const ids = staticIds(), back = ids.filter(id => BACK.includes(id)), front = ids.filter(id => !BACK.includes(id));
-    if (which === 'back') { K.sp(c, 'counter'); back.forEach(id => K.sp(c, id)); }
-    else front.forEach(id => { K.sp(c, id); if (id === 'trash2' && G.drag && G.drag.moved && K.inRect(G.drag.x, G.drag.y - 24, K.padR(SP().trash2, 6))) { c.fillStyle = 'rgba(255,255,255,.18)'; const m = SP().trash2; c.fillRect(m.x, m.y, m.w, m.h * .4); } });
+    const hi = hintTargets(), br = 0.5 + 0.5 * Math.sin(G.clock * 2.1), glow = 0.5 + 0.4 * br;
+    const draw = id => { if (!hi.ids.has(id)) return K.sp(c, id); K.spGlow(c, id, glow, BIG.includes(id) ? 0 : 0.035 * Math.sin(G.clock * 2.1 + 0.9)); };
+    if (which === 'back') { K.sp(c, 'counter'); back.forEach(draw); }
+    else front.forEach(id => { if (id === 'syrupWarmer') potGlow(c, hi.pots, glow); draw(id); if (id === 'trash2' && G.drag && G.drag.moved && K.inRect(G.drag.x, G.drag.y - 24, K.padR(SP().trash2, 6))) { c.fillStyle = 'rgba(255,255,255,.18)'; const m = SP().trash2; c.fillRect(m.x, m.y, m.w, m.h * .4); } });
+  }
+  // 大件只亮不晃
+  const BIG = ['griddle', 'skewerBoard', 'syrupWarmer', 'fryer', 'trash2'];
+  // 下一步该碰的东西：和原来的逐步提示一一对上
+  function hintTargets() {
+    const ids = new Set(), pots = [];
+    const j = S.jb;
+    if (j) {
+      if (j.stage === 'blob' || j.stage === 'spread') ids.add('griddle');          // 在饼铛上划圈摊开
+      else if (!j.eggDrop) ids.add('bin2_egg');                                     // 打个蛋
+      else if (j.egg < 1) ids.add('griddle');                                       // 划圈把蛋抹开
+      else if (!j.flipped) ids.add('griddle');                                      // 点一下翻面
+      else if (!j.sauce) { ids.add('sauce_sweet'); ids.add('sauce_spicy'); }       // 刷酱
+      else if (!j.crisp) { ids.add('top_crisp'); if (S.basket.some(Boolean)) ids.add('basket'); }   // 放薄脆或油条
+      else ids.add('bags');                                                         // 加料，好了点纸袋
+    }
+    const t = S.thl;
+    if (t && !(G.drag && G.drag.moved && G.drag.src.type === 'thl')) {
+      if (!t.coat) {
+        if (canFlat(t)) ids.add('skewerBoard');                                     // 点签子压扁
+        else if (t.flat && !t.topper) { ids.add('fruit_strawberry'); ids.add('fruit_blueberry'); }   // 点草莓或蓝莓铺上
+        else pots.push(...coatsOpen());                                             // 拖进糖锅按住蘸糖
+      } else if (t.coatQ === 'burnt') ids.add('trash2');                            // 熬糊了，扔掉吧
+      else ids.add('skewerBoard');                                                  // 点签子插好
+    }
+    if (S.sugar && !(G.drag && G.drag.moved && G.drag.src.type === 'sugar')) {
+      if (S.sugar.stage === 'plain') ids.add('sugarTray');                         // 点一下滚糖
+      else if (S.sugar.stage === 'sugared') ids.add('ballBags');                   // 点纸袋装袋
+    }
+    return { ids, pots };
+  }
+  // 糖锅是保温座那张图的一部分：在座子底下垫一圈椭圆的光
+  function potGlow(c, pots, glow) {
+    if (!pots.length) return;
+    const k = c.getTransform().a, far = 4000, sy = AN().syrup;
+    c.save(); c.shadowColor = `rgba(255,176,82,${glow})`; c.shadowBlur = (8 + 8 * glow) * k; c.shadowOffsetX = far * k; c.fillStyle = '#000';
+    for (const p of pots) { const a = sy[p].p; for (let i = 0; i < 2; i++) { c.beginPath(); c.ellipse(a[0] - far, a[1] + 6, 17, 15, 0, 0, 7); c.fill(); } }
+    c.restore();
   }
   // 煎饼：在饼铛的椭圆里画。半径按「摊开」长大；颜色按步骤和火候
   const rnd01 = s => { const x = Math.sin(s * 127.1) * 43758.5; return x - Math.floor(x); };
@@ -369,7 +448,7 @@ export function createShop2(K) {
     if (which === 'front') return drawFront(c);
     const an = AN();
     // 饼铛
-    if (!S.jb || (G.drag && G.drag.moved && !G.drag.scrape && G.drag.src.type === 'jb')) drawScraper(c, an.griddle, null);
+    if (!S.jb || (G.drag && G.drag.moved && !G.drag.scrape && G.drag.src.type === 'jb')) { drawScraper(c, an.griddle, null); drawJbArm(c); }
     if (S.jb && !(G.drag && G.drag.moved && !G.drag.scrape && G.drag.src.type === 'jb')) {
       const g = an.griddle, j = S.jb;
       // 翻面：前半程掀起原来那面、压扁，后半程翻过来的那面落下
@@ -377,6 +456,7 @@ export function createShop2(K) {
       c.save(); c.translate(g.cx, g.cy - lift); c.scale(1, sy); c.translate(-g.cx, -g.cy);
       drawCrepe(c, j.flipAnim && ph < 0.5 ? Object.assign({}, j, { flipped: false }) : j, g.cx, g.cy, g.rx, g.ry); c.restore();
       drawScraper(c, g, j);
+      drawJbArm(c);
       const a = jbSide(j.tA, JB.A_OK, JB.A_BURN), b = jbSide(j.tB, JB.B_OK, JB.B_BURN);
       if (j.stage !== 'blob' && j.stage !== 'spread') {   // 两面熟没熟，和第一家锅里那根小条一样
         const seg = (dx, q) => { c.fillStyle = q === 'raw' ? '#b9aea4' : q === 'ok' ? '#9db68c' : '#3b302b'; K.rr(c, g.cx + dx, g.cy + g.ry + 4, 14, 4, 2); c.fill(); };
@@ -390,18 +470,16 @@ export function createShop2(K) {
         K.label(c, sp ? '摊开面糊' : '抹开蛋液', g.cx, by - 7, 10, C.ink);
         c.fillStyle = '#e8e0d6'; K.rr(c, bx, by, bw, 6, 3); c.fill(); c.fillStyle = '#7cc45a'; K.rr(c, bx, by, Math.max(6, bw * v), 6, 3); c.fill();
       }
-      // 现在到哪一步：饼铛下沿一块小牌子
-      const hint = stepHint(j); c.font = '11px -apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif'; const tw = c.measureText(hint).width;
-      c.fillStyle = 'rgba(255,253,249,.92)'; K.rr(c, g.cx - tw / 2 - 7, g.cy + g.ry + 10, tw + 14, 18, 9); c.fill();
-      K.label(c, hint, g.cx, g.cy + g.ry + 19, 11, C.ink);
+
     }
     // 竹托上装好袋的
     S.tray.slice(0, trayCap()).forEach((it, i) => { if (!it || (G.drag && G.drag.moved && G.drag.src.type === 'tray' && G.drag.src.i === i)) return;
       const a = an.bamboo[Math.min(i, 1)]; const p = K.part('d_jbbag', a.p[0] + (i === 2 ? 0 : 0), a.p[1] - (i === 2 ? 10 : 0), 0.95); K.drawParts(c, [p]); });
     // 油锅里的
-    S.fry.forEach((it, i) => { if (it.held) return; const a = an.fryer.slots[i % 4], s = a.sx / an.fryer.ref.sx;
-      K.drawParts(c, [K.part(`d_${it.kind === 'stick' ? 'stick' : 'balls'}_${fryState(it.t)}`, a.p[0], a.p[1], s * (it.kind === 'stick' ? 0.85 : 1))]);
+    S.fry.forEach((it, i) => { if (it.held) return; const a = an.fryer.slots[i % 4], s = a.sx / an.fryer.ref.sx, up = it.lift != null ? Math.sin(Math.min(1, it.lift / LIFT_T) * Math.PI / 2) * 22 : 0;
+      K.drawParts(c, [K.part(`d_${it.kind === 'stick' ? 'stick' : 'balls'}_${fryState(it.t)}`, a.p[0], a.p[1] - up, s * (it.kind === 'stick' ? 0.85 : 1))]);
       if (it.t > FRY.DARK - 1) K.drawSmoke(c, a.p[0], a.p[1] - 6, 18, G.clock, Math.min(1, (it.t - FRY.DARK + 1) / 2)); });
+    drawNet(c);
     // 竹筐里的油条
     S.basket.forEach((it, i) => { if (!it || (G.drag && G.drag.moved && G.drag.src.type === 'basket' && G.drag.src.i === i)) return;
       const a = an.basket[i]; K.drawParts(c, [K.part('d_stick_1', a.p[0], a.p[1], 0.8)]); });
@@ -409,7 +487,6 @@ export function createShop2(K) {
     if (S.sugar && !(G.drag && G.drag.moved && G.drag.src.type === 'sugar')) {
       const a = an.sugar, id = S.sugar.stage === 'bagged' ? 'd_ballbag' : S.sugar.stage === 'sugared' ? 'd_balls_sugar' : 'd_balls_1';
       K.drawParts(c, [K.part(id, a.p[0], a.p[1], id === 'd_balls_1' ? a.sx / an.fryer.ref.sx : 1)]);
-      if (S.sugar.stage !== 'bagged') K.label(c, S.sugar.stage === 'plain' ? '点一下滚糖' : '点纸袋装袋', a.p[0], a.p[1] + 22, 10, C.ink);
     }
   }
   // 糖葫芦和饮料在前排，等前排的盆碗画完再画
@@ -418,24 +495,17 @@ export function createShop2(K) {
     // 串签板上正在做的那串
     const dragging = t => G.drag && G.drag.moved && G.drag.src.type === t;
     if (S.thl && !dragging('thl')) { const m = SP().skewerBoard, y = m.y + m.h * 0.4; paintSkewer(c, thlLook(S.thl), m.x + 44, y, m.w - 54, -5, 10.5); }
-    const hint = thlHint(); if (hint) { const m = SP().skewerBoard; pill(c, hint, m.x + m.w / 2 + 4, m.y + m.h - 14); }
     // 草靶上插着的：签子往下扎进草里，果子在上头
     strawSlots().map(i => [i, an.straw[i]]).sort((u, v) => u[1].base[1] - v[1].base[1]).forEach(([i, a]) => {
       const f = S.straw[i]; if (!f || (dragging('straw') && G.drag.src.i === i)) return;
       const q = strawGeom(i, f); paintSkewer(c, f, q.tip[0], q.tip[1], q.dx, q.dy, q.r);
     });
     potDecor(c);
-    // 点缀的小字：贴在碟子下沿
-    for (const [k, t] of [['nuts', '果仁'], ['cream', '奶油'], ['matcha', '抹茶']]) { const m = SP()['deco_' + k]; tag(c, t, m.x + m.w / 2, m.y + m.h - 5); }
+    if (has('auto')) for (const k of ['soy', 'milk']) { const on = Object.values(S.cups).some(cu => cu && cu.kind === k && cu.fill < 1); K.sp(c, `d_auto_lamp_${k}_${on ? 'on' : 'off'}`); }
     // 杯垫上的杯子
     for (const k in S.cups) { const cu = S.cups[k]; if (!cu || (dragging('cup') && G.drag.src.k === k)) continue;
       const a = an.cups[k].p; K.drawParts(c, [K.part(cu.fill >= 1 ? 'd_cup_' + cu.kind : 'd_cup_empty', a[0], a[1])]);
       if (cu.fill < 1) ring(c, a[0], a[1] - 40, cu.fill, cu.kind === 'soy' ? '#c9963e' : '#7fa6d6'); }
-  }
-  function pill(c, t, x, y) {
-    c.font = '11px -apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif'; const tw = c.measureText(t).width;
-    x = Math.max(tw / 2 + 10, Math.min(K.W - tw / 2 - 10, x));
-    c.fillStyle = 'rgba(255,253,249,.92)'; K.rr(c, x - tw / 2 - 7, y - 9, tw + 14, 18, 9); c.fill(); K.label(c, t, x, y, 11, C.ink);
   }
   function ring(c, x, y, f, col) {
     c.lineWidth = 3; c.strokeStyle = 'rgba(75,66,72,.18)'; c.beginPath(); c.arc(x, y, 7, 0, 7); c.stroke();
@@ -449,7 +519,7 @@ export function createShop2(K) {
     const tip = [a.base[0] + ux / ul * L, a.base[1] + uy / ul * L];
     return { tip, dx: a.base[0] - tip[0] + ux * 0.1, dy: a.base[1] - tip[1] + uy * 0.1, r };
   }
-  // 糖锅：锅上方小字；当天没人点的那口盖上盖子；蘸着的那口锅沿亮一圈
+  // 糖锅：当天没人点的那口盖上盖子（木牌照挂）；蘸着的那口锅沿亮一圈
   const coatsOpen = () => G.day <= 1 ? ['rock'] : G.day === 2 ? ['rock', 'white'] : ['rock', 'white', 'dark'];
   const COAT_NAME = { rock: '冰糖', white: '白巧', dark: '黑巧' };
   const COAT_DOT = { rock: '#f2b84a', white: '#efe6d2', dark: '#4e2816' };
@@ -462,42 +532,15 @@ export function createShop2(K) {
         c.fillStyle = gr; c.beginPath(); c.ellipse(a[0], a[1] - 1, 15.5, 7.5, 0, Math.PI, 0); c.ellipse(a[0], a[1] - 1, 15.5, 3.5, 0, 0, Math.PI); c.fill();
         c.fillStyle = '#6d655e'; c.beginPath(); c.ellipse(a[0], a[1] - 8, 3.5, 2, 0, 0, 7); c.fill();
       }
-      tag(c, COAT_NAME[k], a[0], a[1] - 20, open.includes(k) ? COAT_DOT[k] : null);
     }
     const t = S.thl; if (t && t.dipping) { const a = sy[t.dipping].p, z = dipZone(t.dipT), pulse = 0.5 + 0.5 * Math.sin(G.clock * 12);
       if (z !== 'short') { c.strokeStyle = z === 'ok' ? `rgba(110,200,90,${0.6 + 0.4 * pulse})` : z === 'warn' ? '#f08a24' : '#d8342a'; c.lineWidth = z === 'ok' ? 2.5 + pulse * 1.5 : 3; c.beginPath(); c.ellipse(a[0], a[1], 17 + (z === 'ok' ? pulse : 0), 8, 0, 0, 7); c.stroke(); } }
   }
   const dipZone = t => t < THL.DIP_OK ? 'short' : t < THL.DIP_BURN - 0.8 ? 'ok' : t < THL.DIP_BURN ? 'warn' : 'burnt';
-  function tag(c, t, x, y, dot) {
-    c.font = '10px -apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif'; const tw = c.measureText(t).width + (dot ? 8 : 0);
-    c.fillStyle = 'rgba(255,253,249,.92)'; K.rr(c, x - tw / 2 - 4, y - 7, tw + 8, 14, 7); c.fill();
-    if (dot) { c.fillStyle = dot; c.beginPath(); c.arc(x - tw / 2 + 3, y, 3, 0, 7); c.fill(); c.strokeStyle = 'rgba(75,66,72,.35)'; c.lineWidth = 0.6; c.stroke(); }
-    K.label(c, t, x + (dot ? 4 : 0), y, 10, C.ink);
-  }
   const strawSlots = () => strawCap() >= 4 ? [0, 1, 2, 3] : [0, 2];
   // 正在做的串画成什么样（裹过糖的带糖衣）
   const thlLook = t => ({ fruits: t.fruits, flat: t.flat, premium: t.flat, topper: t.topper, coat: t.coat, coatQ: t.coatQ, deco: t.deco });
-  function thlHint() {
-    const t = S.thl;
-    if (!t) return '';
-    if (!t.coat) {
-      if (canFlat(t)) return '点签子压扁，或去蘸糖';
-      if (t.flat && !t.topper) return '点草莓或蓝莓铺上';
-      return '拖进糖锅按住蘸糖';
-    }
-    if (t.coatQ === 'burnt') return '熬糊了，扔掉吧';
-    return '挤点酱，点签子插好';
-  }
   const canFlat = t => G.day >= 4 && !t.flat && !t.coat && t.fruits.length === 4 && t.fruits.every(k => k === 'hawthorn');
-  function stepHint(j) {
-    if (j.stage === 'blob' || j.stage === 'spread') return '在饼铛上划圈摊开';
-    if (!j.eggDrop) return '打个蛋';
-    if (j.egg < 1) return '划圈把蛋抹开';
-    if (!j.flipped) return '点一下翻面';
-    if (!j.sauce) return '刷酱';
-    if (!j.crisp) return '放薄脆或油条';
-    return '加料，好了点纸袋';
-  }
 
   /* ---------- 单子卡上的小图 ---------- */
   function cellH(f) { return f.t === 'jb' ? 24 + 18 * Math.ceil(jbIcons(f).length / 2) : f.t === 'balls' ? 28 : f.t === 'thl' ? (f.premium ? 70 : 30 + 12 * f.fruits.length) : f.t === 'soy' || f.t === 'milk' ? 32 : 26; }
@@ -632,7 +675,8 @@ export function createShop2(K) {
   function tap(d, x, y) {
     if (d.scrape && !d.keepScrape) {
       const j = S.jb; if (!j) return true;
-      if (j.stage === 'blob' || j.stage === 'spread' || (j.eggDrop && j.egg < 1)) j.auto = Math.min(6.2832 * 2, (j.auto || 0) + 6.2832);   // 点一下：刮板自己转一整圈
+      if ((j.stage === 'blob' || j.stage === 'spread') && has('auto')) { j.auto = (1 - j.spread) * SCRAPE_TURNS * 6.2832 + 0.05; S.armT = Math.max(S.armT, 0.2); }   // 自动化：点一下机器转到摊满
+      else if (j.stage === 'blob' || j.stage === 'spread' || (j.eggDrop && j.egg < 1)) j.auto = Math.min(6.2832 * 2, (j.auto || 0) + 6.2832);   // 点一下：刮板自己转一整圈
       return true;
     }
     if (d.jbTap) {
@@ -654,8 +698,7 @@ export function createShop2(K) {
       const it = d.item, q = fryQ(it.t);
       if (q === 'raw') fx(x, y - 30, '还没炸好', C.bad);
       else if (q === 'burnt') fx(x, y - 30, '炸焦了，拖进垃圾桶', C.bad);
-      else if (it.kind === 'stick') { const i = S.basket.indexOf(null); if (i < 0) fx(x, y - 30, '竹筐满了', C.bad); else { S.basket[i] = { t: it.t }; S.fry.splice(S.fry.indexOf(it), 1); } }
-      else { if (S.sugar) fx(x, y - 30, '糖盘上还有一份', C.bad); else { S.sugar = { stage: 'plain' }; S.fry.splice(S.fry.indexOf(it), 1); } }
+      else if (it.lift == null) fryOut(it, x, y);
       return true;
     }
     return false;
