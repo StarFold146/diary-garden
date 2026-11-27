@@ -80,7 +80,7 @@ const G = Object.assign(load(), {
   customers: [], spawnT: 1.2, nextId: 1,
   pans: [{ slots: [null, null, null, null], toss: 0 }, { slots: [null, null], toss: 0 }], autoArm: [0, 0],
   warm: [null, null], burger: [], sushi: null, ice: null, drinks: [null, null, null],
-  stats: null, fx: [], drag: null, clock: 0, pressing: false,
+  stats: null, fx: [], clock: 0,
 });
 if (qs.get('shop') === '2') { G.unlocked2 = true; G.shop = 2; G.day = G.s2.day; G.owned = G.s2.owned; }
 if (qs.get('day')) G.day = Math.max(1, +qs.get('day') | 0);
@@ -217,12 +217,13 @@ function pay(c, base, tip) {
   fx(c.x, headTop(c) - 14, tip ? `+${base}  小费 ${tip}` : `+${base}`, '#7d8f6f');
 }
 // 拖东西给客人时认的范围：只认自己那一格，两格之间留缝
-function spotRect(spot) { const cx = SPOTS[spot]; return { x: cx - 46, y: CL.top - 4, w: 92, h: AN.backEdgeY + 14 - CL.top + 4 }; }
+// 客人那一格：从单子卡顶到台面后沿为止，不伸进台面
+function spotRect(spot) { const cx = SPOTS[spot]; return { x: cx - 46, y: CL.top - 4, w: 92, h: AN.backEdgeY - CL.top + 4 }; }
 function fx(x, y, text, col = C.ink) { G.fx.push({ x: Math.max(44, Math.min(W - 44, x)), y, text, col, t: 0 }); }
 
 /* ---------- 一天 ---------- */
 function startDay() {
-  G.t = 0; G.closing = false; G.endT = 0; G.customers = []; G.spawnT = 1.2; G.fx = []; G.drag = null;
+  G.t = 0; G.closing = false; G.endT = 0; G.customers = []; G.spawnT = 1.2; G.fx = []; clearPointers();
   G.pans[0].slots = SLOTS1_BY[panSize()].map(() => null); G.pans[1].slots = [null, null];
   G.pans.forEach(p => { p.toss = 0; }); G.warm = [null, null]; G.autoArm = [0, 0];
   G.burger = []; G.sushi = null; G.ice = null; G.drinks = [null, null, null];
@@ -230,14 +231,14 @@ function startDay() {
   if (S2) S2.reset();
   G.screen = 'play'; hidePanel();
 }
-function endDay() { G.screen = 'summary'; G.day += 1; save(); showSummary(); }
+function endDay() { clearPointers(); G.screen = 'summary'; G.day += 1; save(); showSummary(); }
 const spawnGap = () => isS2() ? S2.spawnGap() : G.day <= 1 ? (panSize() === 's' ? 9.5 : 8.5) : G.day === 2 ? 7 : Math.max(4.6, 7 - .4 * (G.day - 2));
 
 function update(dt) {
   G.clock += dt;
   for (const f of G.fx) f.t += dt;
   G.fx = G.fx.filter(f => f.t < 1.3);
-  if (G.screen !== 'play') return;
+  if (G.screen !== 'play') { if (G.drags.size) clearPointers(); return; }
   G.t += dt;
   if (!G.closing && G.t >= G.dayLen) { G.closing = true; fx(W / 2, 90, '收摊了，做完这几单', C.mute); }
   if (!G.closing) { G.spawnT -= dt; if (G.spawnT <= 0) G.spawnT = spawn() ? spawnGap() * (.75 + rnd() * .5) : 1; }
@@ -251,7 +252,8 @@ function update(dt) {
   });
   const ft = has('fastdrink') ? FILL_TIME / 2 : FILL_TIME;
   for (const d of G.drinks) if (d && d.fill < 1) d.fill = Math.min(1, d.fill + dt / ft);
-  if (G.pressing && G.sushi && !G.sushi.done) { G.sushi.press += dt / PRESS_TIME; if (G.sushi.press >= 1) { G.sushi.done = true; G.sushi.squish = .18; G.pressing = false; } }
+  const presser = [...G.drags.values()].find(d => d.pressing);
+  if (presser && G.sushi && !G.sushi.done) { G.sushi.press += dt / PRESS_TIME; if (G.sushi.press >= 1) { G.sushi.done = true; G.sushi.squish = .18; presser.pressing = false; } }
   if (G.sushi && G.sushi.squish) G.sushi.squish = Math.max(0, G.sushi.squish - dt);
   for (const c of G.customers) {
     c.t += dt; c.moodT -= dt;
@@ -359,7 +361,41 @@ function draw() {
   drawCards(c);
   if (G.screen === 'play' || G.screen === 'title') drawHud(c);
   drawFx(c);
-  if (G.drag && G.drag.moved) drawHeld(c, G.drag);
+  for (const d of movedDrags()) drawHeld(c, d);
+  if (HIT_DEBUG) drawHits(c, hitRegions());
+}
+/* ---------- 调试：?hit=1 把每个能点、能拖、能放的范围画出来（默认关） ---------- */
+// 每一项：n 名字，k 种类（tap 按下就生效 / drag 按住能拖起来 / info 只弹字 / drop 拖着东西松手的落点，按手指位置画），
+// 形状 r 矩形 或 c 中心 + rx ry 椭圆；o 是判定先后（小的先判，重叠时它赢）
+const HIT_DEBUG = qs.get('hit') === '1';
+const HIT_COL = { tap: '40,110,230', drag: '30,160,80', info: '150,150,150', drop: '220,60,50' };
+function drawHits(c, list) {
+  c.save(); c.lineWidth = 1; c.font = '7px "PingFang SC","Noto Sans CJK SC",sans-serif'; c.textAlign = 'left'; c.textBaseline = 'top';
+  list.forEach((h, i) => { const col = HIT_COL[h.k]; c.fillStyle = `rgba(${col},${h.k === 'drop' ? .08 : .16})`; c.strokeStyle = `rgba(${col},.85)`;
+    c.setLineDash(h.k === 'drop' ? [3, 2] : []); c.beginPath();
+    if (h.seg) { const [x0, y0, x1, y1] = h.seg, a = Math.atan2(y1 - y0, x1 - x0); c.arc(x0, y0, h.w, a + Math.PI / 2, a + Math.PI * 1.5); c.arc(x1, y1, h.w, a - Math.PI / 2, a + Math.PI / 2); c.closePath(); }
+    else if (h.r) c.rect(h.r.x, h.r.y, h.r.w, h.r.h); else c.ellipse(h.c[0], h.c[1], h.rx, h.ry, 0, 0, 7);
+    c.fill(); c.stroke();
+    const lx = h.seg ? Math.min(h.seg[0], h.seg[2]) : h.r ? h.r.x + 1 : h.c[0] - h.rx + 1, ly = h.seg ? Math.min(h.seg[1], h.seg[3]) - 4 : h.r ? h.r.y + 1 : h.c[1] - 4;
+    const t = `${h.o ?? i}${h.n}`; c.fillStyle = 'rgba(255,255,255,.75)'; c.fillRect(lx, ly, c.measureText(t).width + 2, 8); c.fillStyle = `rgb(${col})`; c.fillText(t, lx + 1, ly);
+  });
+  c.restore();
+}
+const R_ = (n, k, r) => ({ n, k, r }), E_ = (n, k, cx, cy, rx, ry) => ({ n, k, c: [cx, cy], rx, ry: ry ?? rx });
+const sh24 = r => r && ({ x: r.x, y: r.y + 24, w: r.w, h: r.h });   // 落点按「东西画在手指上方 24」算，换成手指位置
+function dropRegions() {
+  const out = [], T = trashBody();
+  out.push(R_('扔:垃圾桶', 'drop', T), R_('扔:垃圾桶', 'drop', sh24(T)));
+  if (isS2()) out.push(...S2.dropRegions());
+  for (const c of G.customers) if ((c.state === 'wait' || c.state === 'enter') && c.spot != null) { const r = sh24(spotRect(c.spot)); r.h = Math.min(r.h, AN.backEdgeY - r.y); out.push(R_('递:客人' + c.spot, 'drop', r)); }
+  if (!isS2()) { out.push(R_('放:肉饼进汉堡', 'drop', SP.burgerBoard), R_('放:肉饼进汉堡', 'drop', sh24(SP.burgerBoard)));
+    if (has('warm')) for (let i = 0; i < 2; i++) { const a = AN.warm[i].p; out.push(E_('放:保温位' + i, 'drop', a[0], a[1], 30), E_('放:保温位' + i, 'drop', a[0], a[1] + 24, 30)); } }
+  return out;
+}
+// 范围图：和 down() 用的是同一张单子
+function hitRegions() {
+  const L = catchTargets().concat(curTargets()).map((t, o) => Object.assign({}, t, { o }));
+  return L.concat(dropRegions());
 }
 // 从远到近画：后排的炉子和锅先画，中排的饮料机、冰淇淋柜压在它们前面
 const STATIC = ['STOVE', 'PAN1', 'PAN2', 'ARMS', 'WARM', 'drinkMachine', 'iceCase', 'tub_vanilla', 'tub_strawberry', 'tub_matcha', 'TUB4', 'holder_cup', 'holder_cone', 'iceStand',
@@ -405,7 +441,7 @@ function drawStatic(c, from = 0, to = STATIC.length) {
     if (id === 'ARMS') { drawArms(c); continue; }
     if (id === 'WARM') id = 'warm';   // 锅边那列浅盘一直摆着；买了保温位以后才能往上放东西
     sp(c, id);
-    if (id === 'trash' && G.drag && G.drag.moved && inRect(G.drag.x, G.drag.y - 24, padR(SP.trash, 6))) { c.fillStyle = 'rgba(255,255,255,.18)'; const m = SP.trash; c.fillRect(m.x, m.y, m.w, m.h * .4); }
+    if (id === 'trash' && movedDrags().some(d => overTrash(d.x, d.y))) { c.fillStyle = 'rgba(255,255,255,.18)'; const m = SP.trash; c.fillRect(m.x, m.y, m.w, m.h * .4); }
   }
 }
 function label(c, text, x, y, size = 10, col = C.mute, align = 'center') {
@@ -516,7 +552,7 @@ function drawDynamic(c, which) {
   if (has('auto')) sp(c, G.drinks.some(d => d && d.fill < 1) ? 'auto_lamp_on' : 'auto_lamp_off');
   // 饮料
   AN.cups.forEach((a, i) => {
-    const d = G.drinks[i]; if (!d || (G.drag && G.drag.moved && G.drag.src.type === 'drink' && G.drag.src.i === i)) return;
+    const d = G.drinks[i]; if (!d || dragged('drink', s => s.i === i)) return;
     const [px, py] = a.p;
     if (d.fill < 1) { c.strokeStyle = (DRINKC[d.kind]); c.lineWidth = 3; c.beginPath(); c.moveTo(a.nozzle[0], a.nozzle[1] + 2); c.lineTo(px, py - 10); c.stroke(); }
     drawParts(c, [part('cup_empty', px, py)]);
@@ -531,10 +567,10 @@ function drawDynamic(c, which) {
     }
   });
   // 冰淇淋
-  if (G.ice && !(G.drag && G.drag.moved && G.drag.src.type === 'ice')) drawParts(c, iceParts(G.ice.cont, G.ice.scoops));
+  if (G.ice && !dragged('ice')) drawParts(c, iceParts(G.ice.cont, G.ice.scoops));
   // 汉堡
   // 板上的汉堡每层拉开一点、左右错开一点，看得出叠了哪几层
-  if (G.burger.length && !(G.drag && G.drag.moved && G.drag.src.type === 'burger')) {
+  if (G.burger.length && !dragged('burger')) {
     drawParts(c, burgerParts(G.burger, undefined, undefined, 0.12, 3));
     // 板子前沿摆一排小图：从左到右是从下往上已经放了的料
     const b = SP.burgerBoard, n = G.burger.length, cw = 15, y0 = b.y + b.h + 3;
@@ -543,7 +579,7 @@ function drawDynamic(c, which) {
   }
   // 寿司
   const s = G.sushi;
-  if (s && !(G.drag && G.drag.moved && G.drag.src.type === 'sushi')) {
+  if (s && !dragged('sushi')) {
     const [x, y] = AN.sushi.p, sq = s.squish ? Math.sin(s.squish / .18 * Math.PI) * .12 : 0;
     c.save(); c.translate(x, y); c.scale(1 + sq, 1 - sq); c.translate(-x, -y); drawParts(c, [part(sushiId(s), x, y)]); c.restore();
     if (s.top && !s.done) {
@@ -580,76 +616,117 @@ function drawHeld(c, d) {
 const inRect = (x, y, r) => r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
 const padR = (r, p) => r && ({ x: r.x - p, y: r.y - p, w: r.w + 2 * p, h: r.h + 2 * p });
 const toLogical = ev => [(ev.clientX - OX) / S, (ev.clientY - OY) / S];
-function hitPanItem(x, y) {
-  let best = null, bd = 1e9;
-  for (let pi = 0; pi < 2; pi++) { if (!panOn(pi)) continue;
-    G.pans[pi].slots.forEach((it, si) => { if (!it) return; const [sx, sy] = itemXY(pi, si); const d = Math.hypot(x - sx, (y - sy) * 1.3);
-      if (d < slotA(pi, si).sx * .42 && d < bd) { bd = d; best = { pi, si, it }; } }); }
-  return best;
-}
-// 锅柄：一号锅柄朝左前方伸出去，二号朝右前方
-function onHandle(pi, x, y) { const h = pi === 0 ? AN.pan1By[panSize()].handle : AN.handle2, hx = Math.max(16, Math.min(W - 16, h[0])); return Math.hypot(x - hx, y - h[1]) < 24; }
 function burgerRect() { const ps = burgerParts(G.burger.length ? G.burger : ['bun'], undefined, undefined, 0.12, 3); return padR(bboxOf(ps), 8); }
 // 只认杯子/甜筒加第一个球那一截：球叠高了会伸到后面的冰淇淋桶上，别把点桶算成拿冰淇淋
 function iceRect() { return padR(bboxOf(iceParts(G.ice ? G.ice.cont : 'cup', G.ice ? G.ice.scoops.slice(0, 1) : [])), 8); }
 function tapRect(i) { const a = AN.cups[i]; return { x: a.p[0] - 21, y: SP.drinkMachine.y + 8, w: 42, h: a.p[1] + 8 - SP.drinkMachine.y - 8 }; }
 const TUBS = ['vanilla', 'strawberry', 'matcha', 'choco'];
 
-let ptr = null;
+/* ---------- 手指：每根手指各一份状态，按 pointerId 分开（最多认两根，第三根起不理） ---------- */
+// ptrs：按下点；G.drags：这根手指拖着的东西。处理某根手指的事件时 CUR 是它的 id
+const ptrs = new Map(); let CUR = null;
+G.drags = new Map();
+const srcKey = s => [s.type, s.i, s.k, s.pi, s.si].join('/');
+// 拿起一样东西：同一样东西已经被别的手指拿着，就当没点到
+function startDrag(d) {
+  for (const o of G.drags.values()) if (srcKey(o.src) === srcKey(d.src)) return null;
+  d.moved = false; d.pid = CUR; G.drags.set(CUR, d); return d;
+}
+const movedDrags = () => [...G.drags.values()].filter(d => d.moved);
+// 有没有哪根手指正拖着某样东西（画图时把原处那份藏起来用）
+const dragged = (type, pred = () => true) => movedDrags().some(d => d.src.type === type && pred(d.src));
+function clearPointers() {
+  for (const d of G.drags.values()) if (d.item) d.item.held = false;
+  G.drags.clear(); ptrs.clear(); CUR = null;
+}
 cv.addEventListener('pointerdown', ev => {
   ev.preventDefault();
-  if (G.screen !== 'play' || ptr) return;
+  if (G.screen !== 'play' || ptrs.has(ev.pointerId) || ptrs.size >= 2) return;
   const [x, y] = toLogical(ev);
-  ptr = { id: ev.pointerId, x0: x, y0: y };
+  ptrs.set(ev.pointerId, { x0: x, y0: y }); CUR = ev.pointerId;
   try { cv.setPointerCapture(ev.pointerId); } catch (e) {}
   down(x, y);
 });
 cv.addEventListener('pointermove', ev => {
-  if (!ptr || ev.pointerId !== ptr.id) return;
-  const [x, y] = toLogical(ev), d = G.drag;
-  if (d && isS2()) S2.move(x, y);
-  if (d) { d.x = x; d.y = y; if (!d.moved && Math.hypot(x - ptr.x0, y - ptr.y0) > 7) { d.moved = true; G.pressing = false; if (d.item) d.item.held = true; } }
+  const pt = ptrs.get(ev.pointerId); if (!pt) return;
+  const [x, y] = toLogical(ev), d = G.drags.get(ev.pointerId); CUR = ev.pointerId;
+  if (d && isS2()) S2.move(d, x, y);
+  if (d) { d.x = x; d.y = y; if (!d.moved && Math.hypot(x - pt.x0, y - pt.y0) > 7) { d.moved = true; d.pressing = false; if (d.item) d.item.held = true; } }
 });
-const endPtr = ev => { if (!ptr || ev.pointerId !== ptr.id) return; const [x, y] = toLogical(ev); up(x, y, ev.type === 'pointercancel'); ptr = null; G.pressing = false; };
+const endPtr = ev => { if (!ptrs.has(ev.pointerId)) return; const [x, y] = toLogical(ev); CUR = ev.pointerId; up(ev.pointerId, x, y, ev.type === 'pointercancel'); ptrs.delete(ev.pointerId); };
 cv.addEventListener('pointerup', endPtr);
 cv.addEventListener('pointercancel', endPtr);
 
-function down(x, y) {
-  for (const c of G.customers) if (c.state === 'sneak') {
-    const r = { x: Math.max(0, Math.min(W - 80, c.x + CL.dx - 40)), y: headTop(c) - 26, w: 80, h: AN.backEdgeY + 14 - headTop(c) + 26 };
-    if (inRect(x, y, r)) { c.state = 'caught'; c.t = 0; c.mood = 'frown'; c.vx = 0; G.stats.caught++; pay(c, c.base, 0); fx(c.x, headTop(c) - 30, '逮到了', C.ink); return; }
+// 命中：先把此刻能点的东西都列出来（形状 + 按下去做什么），手指落在好几个里面时挑离中心最近的那个，不再靠先后顺序
+// 形状：r 矩形 / c+rx+ry 椭圆 / seg+w 一段胶囊（离线段 w 以内）
+const solidR = (id, p = 0) => { const m = SP[id]; return m && { x: m.sx - p, y: m.sy - p, w: m.sw + 2 * p, h: m.sh + 2 * p }; };
+const sq44 = id => { const m = SP[id]; return m && { x: m.sx + m.sw / 2 - 22, y: m.sy + m.sh / 2 - 22, w: 44, h: 44 }; };
+function segDist(x, y, s) { const [x0, y0, x1, y1] = s, dx = x1 - x0, dy = y1 - y0, t = Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(x - x0 - dx * t, y - y0 - dy * t); }
+function hitIn(t, x, y) {
+  if (t.not && t.not.some(o => hitIn(o, x, y))) return false;   // 挖掉的部分（锅柄让开饮料机出水口、保温位）
+  if (t.r) return inRect(x, y, t.r);
+  if (t.seg) return segDist(x, y, t.seg) <= t.w;
+  return ((x - t.c[0]) / t.rx) ** 2 + ((y - t.c[1]) / t.ry) ** 2 <= 1;
+}
+function hitD(t, x, y) {
+  const d = t.r ? Math.hypot(x - t.r.x - t.r.w / 2, y - t.r.y - t.r.h / 2) : t.seg ? segDist(x, y, t.seg) : Math.hypot(x - t.c[0], y - t.c[1]);
+  return d + (t.k === 'info' ? 1000 : 0);   // 只弹字的那几样：别的都没点到时才轮到它
+}
+// 两个矩形还叠着的：在叠住那段的中线切开，各让一半，中间留 2 的缝（只弹字的不管，它本来就排最后）
+function separateRects(L) {
+  const R = L.filter(t => t && t.r && t.k !== 'info');
+  R.forEach(t => { t.r = Object.assign({}, t.r); });
+  for (let i = 0; i < R.length; i++) for (let j = i + 1; j < R.length; j++) {
+    const a = R[i].r, b = R[j].r, ow = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x), oh = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
+    if (ow <= 0 || oh <= 0) continue;
+    const [lo, hi] = ow < oh ? (a.x < b.x ? [a, b] : [b, a]) : (a.y < b.y ? [a, b] : [b, a]), X = ow < oh;
+    const mid = X ? Math.max(lo.x, hi.x) + ow / 2 : Math.max(lo.y, hi.y) + oh / 2;
+    if (X) { lo.w = mid - 1 - lo.x; const e = hi.x + hi.w; hi.x = mid + 1; hi.w = e - hi.x; }
+    else { lo.h = mid - 1 - lo.y; const e = hi.y + hi.h; hi.y = mid + 1; hi.h = e - hi.y; }
   }
-  if (isS2()) { S2.down(x, y); return; }
-  const h = hitPanItem(x, y);
-  if (h) { G.drag = { food: { t: h.it.kind, item: h.it }, item: h.it, src: { type: 'pan', pi: h.pi, si: h.si }, x, y, moved: false, tapFlip: true }; return; }
-  for (let pi = 0; pi < 2; pi++) if (panOn(pi) && onHandle(pi, x, y)) { G.pans[pi].toss = .2; G.pans[pi].slots.forEach(it => it && flipItem(it)); return; }
-  for (const k of ['egg', 'bacon', 'sausage', 'patty']) if (inRect(x, y, SP['bin_' + k])) { if (!addToPan(k)) fx(x, SP['bin_' + k].y - 6, '锅满了', C.bad); return; }
-  if (has('warm')) for (let i = 0; i < 2; i++) { const a = AN.warm[i].p; if (G.warm[i] && Math.hypot(x - a[0], y - a[1]) < 26) { G.drag = { food: { t: G.warm[i].kind, item: G.warm[i] }, item: G.warm[i], src: { type: 'warm', i }, x, y, moved: false }; return; } }
-  // 汉堡
-  for (const k of ['bun', 'cheese', 'lettuce', 'tomato']) if (inRect(x, y, padR(SP['dish_' + k], 2))) { burgerAdd(k, SP['dish_' + k]); return; }
-  if (G.burger.length && inRect(x, y, burgerRect())) { G.drag = { food: { t: 'burger', layers: G.burger.slice(), done: burgerDone() }, src: { type: 'burger' }, x, y, moved: false }; return; }
-  // 寿司
-  if (inRect(x, y, padR(SP.dish_rice, 2))) { if (G.sushi) fx(x, y - 30, '板上已经有一个了', C.bad); else G.sushi = { top: null, press: 0, done: false }; return; }
-  for (const k of ['salmon', 'tamago', 'shrimp']) if (inRect(x, y, padR(SP['dish_' + k], 2))) {
-    if (!G.sushi) fx(x, y - 30, '先抓饭', C.bad); else if (G.sushi.top) fx(x, y - 30, '已经放了料', C.bad); else G.sushi.top = k; return; }
-  if (G.sushi && inRect(x, y, padR(SP.sushiBoard, 4))) {
-    const s = G.sushi;
-    G.drag = { food: { t: 'sushi', top: s.top, s: Object.assign({}, s) }, src: { type: 'sushi' }, x, y, moved: false };
-    if (s.top && !s.done) { G.pressing = true; G.drag.pressAt = s.press; } else if (!s.top) fx(x, y - 30, '先放料', C.mute);
-    return;
-  }
-  // 冰淇淋
-  for (const k of ['cup', 'cone']) if (inRect(x, y, padR(SP['holder_' + k], 3))) { if (G.ice) fx(x, y - 26, '先把这个送出去', C.bad); else G.ice = { cont: k, scoops: [] }; return; }
-  for (const k of TUBS) if ((k !== 'choco' || has('choco')) && inRect(x, y, padR(SP['tub_' + k], 2))) {
-    if (!G.ice) fx(x, y - 26, '先拿杯子或甜筒', C.bad); else if (G.ice.scoops.length >= 3) fx(x, y - 26, '最多三个球', C.bad); else G.ice.scoops.push(k); return; }
-  if (G.ice && inRect(x, y, iceRect())) { G.drag = { food: { t: 'ice', cont: G.ice.cont, scoops: G.ice.scoops.slice() }, src: { type: 'ice' }, x, y, moved: false }; return; }
-  // 饮料
-  for (let i = 0; i < 3; i++) if (inRect(x, y, tapRect(i))) {
+  return L;
+}
+const curTargets = () => separateRects(isS2() ? S2.targets() : targets1());
+function pickTarget(list, x, y) { let best = null, bd = 1e9; for (const t of list) if (t && hitIn(t, x, y)) { const d = hitD(t, x, y); if (d < bd) { bd = d; best = t; } } return best; }
+const TGT = (n, k, shape, act) => shape && Object.assign({ n, k, act }, shape);
+// 锅柄：只认木柄那一段
+const handleSeg = pi => pi === 0 ? AN.pan1By[panSize()].handleSeg : AN.handleSeg2;
+function catchTargets() {
+  return G.customers.filter(c => c.state === 'sneak').map(c => TGT('逮逃单', 'tap', { r: { x: Math.max(0, Math.min(W - 80, c.x + CL.dx - 40)), y: headTop(c) - 26, w: 80, h: AN.backEdgeY + 14 - headTop(c) + 26 } },
+    () => { c.state = 'caught'; c.t = 0; c.mood = 'frown'; c.vx = 0; G.stats.caught++; pay(c, c.base, 0); fx(c.x, headTop(c) - 30, '逮到了', C.ink); }));
+}
+function targets1() {
+  const L = [];
+  for (let pi = 0; pi < 2; pi++) { if (!panOn(pi)) continue;
+    G.pans[pi].slots.forEach((it, si) => { if (!it) return; const [sx, sy] = itemXY(pi, si), r = slotA(pi, si).sx * .42;
+      L.push(TGT(`锅${pi + 1}·${it.kind}(点=翻面)`, 'drag', { c: [sx, sy], rx: r, ry: r / 1.3 }, (x, y) => startDrag({ food: { t: it.kind, item: it }, item: it, src: { type: 'pan', pi, si }, x, y, tapFlip: true }))); }); }
+  const keepOut = [0, 1, 2].map(i => ({ r: tapRect(i) })).concat(has('warm') ? AN.warm.map(a => ({ c: a.p, rx: 30, ry: 30 })) : []);
+  for (let pi = 0; pi < 2; pi++) if (panOn(pi) && handleSeg(pi)) L.push(TGT(`锅柄${pi + 1}(全翻)`, 'tap', { seg: handleSeg(pi), w: 12, not: keepOut }, () => { G.pans[pi].toss = .2; G.pans[pi].slots.forEach(it => it && flipItem(it)); }));
+  for (const k of ['egg', 'bacon', 'sausage', 'patty']) L.push(TGT('盒:' + k, 'tap', { r: solidR('bin_' + k) }, x => { if (!addToPan(k)) fx(x, SP['bin_' + k].y - 6, '锅满了', C.bad); }));
+  if (has('warm')) for (let i = 0; i < 2; i++) { const a = AN.warm[i].p, it = G.warm[i]; if (it) L.push(TGT('保温位' + i, 'drag', { c: a, rx: 26, ry: 26 }, (x, y) => startDrag({ food: { t: it.kind, item: it }, item: it, src: { type: 'warm', i }, x, y }))); }
+  for (const k of ['bun', 'cheese', 'lettuce', 'tomato']) L.push(TGT('碟:' + k, 'tap', { r: solidR('dish_' + k, 1) }, () => burgerAdd(k, SP['dish_' + k])));
+  if (G.burger.length) L.push(TGT('汉堡', 'drag', { r: burgerRect() }, (x, y) => startDrag({ food: { t: 'burger', layers: G.burger.slice(), done: burgerDone() }, src: { type: 'burger' }, x, y })));
+  L.push(TGT('碟:饭', 'tap', { r: solidR('dish_rice', 1) }, (x, y) => { if (G.sushi) fx(x, y - 30, '板上已经有一个了', C.bad); else G.sushi = { top: null, press: 0, done: false }; }));
+  for (const k of ['salmon', 'tamago', 'shrimp']) L.push(TGT('碟:' + k, 'tap', { r: solidR('dish_' + k, 1) }, (x, y) => {
+    if (!G.sushi) fx(x, y - 30, '先抓饭', C.bad); else if (G.sushi.top) fx(x, y - 30, '已经放了料', C.bad); else G.sushi.top = k; }));
+  if (G.sushi) L.push(TGT('寿司板(按住捏/拖)', 'drag', { r: padR(SP.sushiBoard, 4) }, (x, y) => {
+    const s = G.sushi, d = startDrag({ food: { t: 'sushi', top: s.top, s: Object.assign({}, s) }, src: { type: 'sushi' }, x, y });
+    if (!d) return;
+    if (s.top && !s.done) { d.pressing = true; d.pressAt = s.press; } else if (!s.top) fx(x, y - 30, '先放料', C.mute); }));
+  for (const k of ['cup', 'cone']) L.push(TGT('架:' + k, 'tap', { r: solidR('holder_' + k, 1) }, (x, y) => { if (G.ice) fx(x, y - 26, '先把这个送出去', C.bad); else G.ice = { cont: k, scoops: [] }; }));
+  for (const k of TUBS) if (k !== 'choco' || has('choco')) L.push(TGT('桶:' + k, 'tap', { r: solidR('tub_' + k, 1) }, (x, y) => {
+    if (!G.ice) fx(x, y - 26, '先拿杯子或甜筒', C.bad); else if (G.ice.scoops.length >= 3) fx(x, y - 26, '最多三个球', C.bad); else G.ice.scoops.push(k); }));
+  if (G.ice) L.push(TGT('冰淇淋', 'drag', { r: iceRect() }, (x, y) => startDrag({ food: { t: 'ice', cont: G.ice.cont, scoops: G.ice.scoops.slice() }, src: { type: 'ice' }, x, y })));
+  for (let i = 0; i < 3; i++) L.push(TGT(`饮料${i}(空=接/满=拖)`, G.drinks[i] ? 'drag' : 'tap', { r: tapRect(i) }, (x, y) => {
     const d = G.drinks[i];
     if (!d) G.drinks[i] = { kind: ['lemon', 'tea', 'soda'][i], fill: 0 };
-    else G.drag = { food: { t: 'drink', kind: d.kind, fill: d.fill }, src: { type: 'drink', i }, x, y, moved: false };
-    return;
-  }
+    else startDrag({ food: { t: 'drink', kind: d.kind, fill: d.fill }, src: { type: 'drink', i }, x, y }); }));
+  return L.filter(Boolean);
+}
+function down(x, y) {
+  const c0 = pickTarget(catchTargets(), x, y); if (c0) return c0.act(x, y);   // 逮逃单最先
+  const t = pickTarget(curTargets(), x, y);
+  if (t) t.act(x, y);
 }
 const burgerDone = () => G.burger.length >= 2 && G.burger[G.burger.length - 1] === 'bun';
 function burgerAdd(k, r) {
@@ -668,8 +745,8 @@ function consume(src) {
   else if (src.type === 'ice') G.ice = null;
   else if (src.type === 'drink') G.drinks[src.i] = null;
 }
-function up(x, y, cancel) {
-  const d = G.drag; G.drag = null;
+function up(id, x, y, cancel) {
+  const d = G.drags.get(id); G.drags.delete(id);
   if (!d) return;
   if (d.item) d.item.held = false;
   if (isS2() && (!d.moved || d.keepScrape)) { if (!cancel) S2.tap(d, x, y); return; }
@@ -702,14 +779,16 @@ function servedFood(d) {
   if (f.t === 'ice') return { t: 'ice', cont: f.cont, scoops: f.scoops };
   if (f.t === 'drink') return { t: 'drink', kind: f.kind };
 }
+// 垃圾桶：只认桶身（拿着的东西或手指落在桶身上）
+const trashBody = () => solidR(SP.trash ? 'trash' : 'trash2');
+const overTrash = (x, y) => inRect(x, y - 24, trashBody()) || inRect(x, y, trashBody());
 function drop(d, x, y) {
   const yy = y - 24;   // 拿着的东西画在手指上方，按东西的位置算
-  const TR = SP.trash || SP.trash2;
-  if (inRect(x, yy, padR(TR, 8)) || inRect(x, y, padR(TR, 4))) { consume(d.src); G.stats.trashed++; return; }
+  if (overTrash(x, y)) { consume(d.src); G.stats.trashed++; return; }
   if (isS2() && S2.dropExtra(d, x, y)) return;
   for (const c of G.customers) {
     if ((c.state !== 'wait' && c.state !== 'enter') || c.spot == null) continue;
-    if (!inRect(x, yy, spotRect(c.spot))) continue;
+    if (!inRect(x, yy, spotRect(c.spot)) || y > AN.backEdgeY) continue;   // 手指也得在台面后沿以上
     const why = foodReady(d);
     if (why) { fx(x, y - 40, why, C.bad); return; }
     const f = servedFood(d);
@@ -797,10 +876,10 @@ document.addEventListener('visibilitychange', () => { last = performance.now(); 
 addEventListener('resize', resize);
 resize();
 requestAnimationFrame(frame);
-S2 = createShop2({ G, fx, C, W, spRot: (c, id, a, dy) => spRot(c, id, a, dy), spGlow: (c, id, g, a) => spGlow(c, id, g, a), SP: () => SP, AN: () => AN, sp: (c, id) => sp(c, id), part, drawParts, drawFit, label, rr, drawSmoke, inRect, padR, pick, rint, shuffle });
+S2 = createShop2({ G, fx, C, W, startDrag: d => startDrag(d), dragged: (t, p) => dragged(t, p), movedDrags: () => movedDrags(), allDrags: () => [...G.drags.values()], overTrash: (x, y) => overTrash(x, y), solidR: (id, p) => solidR(id, p), sq44: id => sq44(id), TGT, spRot: (c, id, a, dy) => spRot(c, id, a, dy), spGlow: (c, id, g, a) => spGlow(c, id, g, a), SP: () => SP, AN: () => AN, sp: (c, id) => sp(c, id), part, drawParts, drawFit, label, rr, drawSmoke, inRect, padR, pick, rint, shuffle });
 loadSprites().then(() => {
   showTitle();
   // 本机测试用的口子：只有带 ?test=1 才挂
   if (qs.get('test') === '1') window.__stall = { G, spawn, startDay, endDay, addToPan, tick: sec => { for (let i = 0; i < sec * 30; i++) update(1 / 30); },
-    toScreen: (x, y) => [OX + x * S, OY + y * S], SP: () => SP, AN: () => AN, itemXY, S2: () => S2.state(), S2mod: () => S2, switchShop, showShop: () => showShop(showTitle), panMode: () => panGL(AN.pan1By.l.es).mode };
+    toScreen: (x, y) => [OX + x * S, OY + y * S], SP: () => SP, AN: () => AN, itemXY, S2: () => S2.state(), S2mod: () => S2, hits: () => hitRegions().map(h => { const o = Object.assign({}, h); delete o.act; return o; }), drags: () => G.drags.size, ptrIds: () => [...ptrs.keys()], S: () => S, switchShop, showShop: () => showShop(showTitle), panMode: () => panGL(AN.pan1By.l.es).mode };
 });
