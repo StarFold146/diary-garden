@@ -160,3 +160,46 @@ export function staffCatHead(coat) {
   cv.getContext('2d').drawImage(src, 2, 1, 12, 11, 0, 0, 12, 11);
   return cv;
 }
+
+// 捣乱的猫把自己卷成一条寿司：从切口那头看，外圈海苔、一圈米饭、正中是猫脸，耳朵从卷顶上钻出来，尾巴从右边甩出来
+// open 0–1：被点开了多少。海苔从右下角往上一格格揭开，揭下来的那截平铺在下面；开过一半米饭也开始掉
+export const ROLL = { w: 24, h: 21, cx: 11, cy: 11 };
+const NORI = { g: '#2e3a2c', h: '#4f6247', r: '#fbf8ef', q: '#e2dac8' };
+const rollCache = new Map();
+export function catRollSprite(coat = 'gray', open = 0, blink = false) {
+  const C = CAT_COATS[coat] || CAT_COATS.gray, u = Math.round(Math.max(0, Math.min(1, open)) * 10) / 10;
+  const key = coat + u + (blink ? 1 : 0);
+  if (rollCache.has(key)) return rollCache.get(key);
+  const RW = ROLL.w, RH = ROLL.h, g = Array.from({ length: RH }, () => Array(RW).fill('.'));
+  const f = (x, y, w, h, ch) => { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) if (i >= 0 && i < RW && j >= 0 && j < RH) g[j][i] = ch; };
+  const TAU = Math.PI * 2;
+  for (let j = 0; j < RH; j++) for (let i = 0; i < RW; i++) {
+    const dx = i + .5 - ROLL.cx, dy = j + .5 - ROLL.cy, r = Math.hypot(dx, dy);
+    const ang = (Math.atan2(dx, dy) + TAU) % TAU;   // 0 是正下方，往右往上转
+    if (r <= 3.9) g[j][i] = 'b';
+    else if (r <= 4.9) g[j][i] = 'o';   // 脸外一圈描边：白猫、三花的脸和米饭一个颜色，不描就糊在一起
+    else if (r <= 6.4) { if (!(u > .5 && ang < (u - .5) * 2 * TAU * .7)) g[j][i] = (i * 7 + j * 3) % 11 === 0 ? 'q' : 'r'; }
+    else if (r <= 8.6) { if (!(ang < u * TAU * .9)) g[j][i] = r > 7.6 && ang > TAU * .55 && ang < TAU * .68 ? 'h' : 'g'; }
+  }
+  // 揭下来的海苔平铺在卷底下，往右伸出去
+  if (u > 0) f(ROLL.cx, RH - 1, Math.round(u * 12), 1, 'g');
+  // 耳朵（和员工猫同一种耳朵，左右对称），尾巴从右边甩出来往上卷，尾巴尖浅色
+  f(7, 1, 1, 2, 'b'); f(8, 2, 1, 1, 'b'); f(7, 2, 1, 1, 'p');
+  f(14, 1, 1, 2, 'b'); f(13, 2, 1, 1, 'b'); f(14, 2, 1, 1, 'p');
+  f(20, 12, 2, 1, 'b'); f(21, 11, 1, 1, 'b'); f(22, 9, 1, 2, 'b'); f(22, 8, 1, 1, 'l');
+  // 小小一张脸上也要认得出是哪只：橘和狸花额头一道纹，三花、奶牛的耳朵换色
+  const mk = { orange: [[10, 8, 2, 1, 'm']], tabby: [[10, 8, 2, 1, 'm'], [9, 8, 1, 1, 'm'], [12, 8, 1, 1, 'm']],
+    calico: [[7, 1, 1, 1, 'm'], [8, 2, 1, 1, 'm'], [14, 1, 1, 1, 'n'], [13, 2, 1, 1, 'n']], cow: [[7, 1, 1, 1, 'n'], [8, 2, 1, 1, 'n'], [8, 8, 2, 1, 'n']] }[coat] || [];
+  for (const [x, y, w, h, ch] of mk) f(x, y, w, h, ch);
+  f(10, 12, 2, 1, 'p'); f(9, 13, 4, 1, 'l');
+  const filled = (i, j) => i >= 0 && i < RW && j >= 0 && j < RH && g[j][i] !== '.' && g[j][i] !== 'o';
+  for (let j = 0; j < RH; j++) for (let i = 0; i < RW; i++) if (g[j][i] === '.' && (filled(i - 1, j) || filled(i + 1, j) || filled(i, j - 1) || filled(i, j + 1))) g[j][i] = 'o';
+  const col = Object.assign({ o: OUTLINE }, NORI, C);
+  const cv = document.createElement('canvas'); cv.width = RW; cv.height = RH;
+  const c = cv.getContext('2d');
+  for (let j = 0; j < RH; j++) for (let i = 0; i < RW; i++) { const ch = g[j][i]; if (ch === '.') continue; c.fillStyle = col[ch] || C.b; c.fillRect(i, j, 1, 1); }
+  c.fillStyle = C.eye || EYE;
+  for (const x of [9, 12]) if (blink) c.fillRect(x, 11, 1, 1); else c.fillRect(x, 10, 1, 2);
+  rollCache.set(key, cv);
+  return cv;
+}
