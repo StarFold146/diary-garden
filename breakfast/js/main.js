@@ -2,7 +2,7 @@
 'use strict';
 import { PanGL, newEgg, labelOf, drawEggIcon, sstep } from './egg.js';
 import { rr, drawCrab, drawSmoke } from './art.js';
-import { animalSprite, KINDS, ANIMAL } from './animals.js';
+import { animalSprite, KINDS, ANIMAL, staffCatSprite, STAFF } from './animals.js';
 import { createShop2, SHOP2_NAME } from './shop2.js';
 
 /* ---------- 可调的数（规则和第一版一样） ---------- */
@@ -29,9 +29,11 @@ const SHOP = [
   { k: 'panM', name: '换中锅', desc: '锅里能放两样', price: 80 },
   { k: 'panL', name: '换大锅', desc: '锅里能放四样', price: 200, need: 'panM', needName: '中锅' },
   { k: 'warm', name: '保温位', desc: '锅边那两个盘子能放煎好的东西，不会糊', price: 100 },
+  { k: 'warm2', name: '加两个盘子', desc: '保温盘从两个变四个', price: 150, need: 'warm', needText: '先买保温位' },
   { k: 'choco', name: '巧克力口味', desc: '冰淇淋多一种，客人多给点', price: 90 },
   { k: 'fastdrink', name: '快一点的饮料机', desc: '接一杯只要一半时间', price: 70 },
   { k: 'pan2', name: '第二口锅', desc: '旁边再开一口小锅，多两个位置', price: 320, need: 'panL', needName: '大锅' },
+  { k: 'cat', name: '聘请猫猫员工', desc: '锅里两面煎好的东西，猫猫帮你端到空着的保温盘上。翻面和递给客人还是你来', price: 400, need: 'warm', needText: '先买保温位' },
   { k: 'auto', name: '自动化', desc: '煎蛋和肉饼到点自己翻面', price: 520, needAll: true },
 ];
 const PRICE = { egg: 3, bacon: 4, sausage: 4, drink: 3, sushi: 5 };
@@ -79,12 +81,15 @@ const G = Object.assign(load(), {
   screen: 'loading', t: 0, dayLen: +qs.get('dayLen') || DAY_LEN, closing: false, endT: 0,
   customers: [], spawnT: 1.2, nextId: 1,
   pans: [{ slots: [null, null, null, null], toss: 0 }, { slots: [null, null], toss: 0 }], autoArm: [0, 0],
-  warm: [null, null], burger: [], sushi: null, ice: null, drinks: [null, null, null],
+  warm: [null, null], cat: null, burger: [], sushi: null, ice: null, drinks: [null, null, null],
   stats: null, fx: [], clock: 0,
 });
 if (qs.get('shop') === '2') { G.unlocked2 = true; G.shop = 2; G.day = G.s2.day; G.owned = G.s2.owned; }
 if (qs.get('day')) G.day = Math.max(1, +qs.get('day') | 0);
 const has = k => !!G.owned[k];
+// 保温盘：买了「加两个盘子」是四只（换一张四只盘的图和四个落点），不然还是原来那两只
+const warmN = () => has('warm2') ? 4 : 2;
+const warmA = () => has('warm2') && AN.warm4 ? AN.warm4 : AN.warm;
 const isS2 = () => G.shop === 2;
 let S2 = null;   // 第二家店的台子，等画图的小工具都定义好了再建（见文件末尾）
 
@@ -225,7 +230,7 @@ function fx(x, y, text, col = C.ink) { G.fx.push({ x: Math.max(44, Math.min(W - 
 function startDay() {
   G.t = 0; G.closing = false; G.endT = 0; G.customers = []; G.spawnT = 1.2; G.fx = []; clearPointers();
   G.pans[0].slots = SLOTS1_BY[panSize()].map(() => null); G.pans[1].slots = [null, null];
-  G.pans.forEach(p => { p.toss = 0; }); G.warm = [null, null]; G.autoArm = [0, 0];
+  G.pans.forEach(p => { p.toss = 0; }); G.warm = Array(warmN()).fill(null); G.autoArm = [0, 0]; G.cat = { job: null, cd: 0, t: 0 };
   G.burger = []; G.sushi = null; G.ice = null; G.drinks = [null, null, null];
   G.stats = { earned: 0, tips: 0, ran: 0, trashed: 0, served: 0, caught: 0 };
   if (S2) S2.reset();
@@ -244,7 +249,7 @@ function update(dt) {
   if (!G.closing) { G.spawnT -= dt; if (G.spawnT <= 0) G.spawnT = spawn() ? spawnGap() * (.75 + rnd() * .5) : 1; }
   if (G.closing && !G.customers.length) { G.endT += dt; if (G.endT > 1.2) endDay(); }
   if (isS2()) S2.update(dt);
-  else autoFlip(dt);
+  else { autoFlip(dt); catStep(dt); }
   if (!isS2()) G.pans.forEach((p, pi) => {
     if (!panOn(pi)) return;
     p.toss = Math.max(0, p.toss - dt);
@@ -357,7 +362,7 @@ function draw() {
   // 后排（炉子、锅、锅边浅盘）连同锅里的东西先画，再画前面的台子
   if (isS2()) { S2.drawStatic(c, 'back'); S2.drawDynamic(c, 'back'); S2.drawStatic(c, 'front'); S2.drawDynamic(c, 'front'); }
   else { drawStatic(c, 0, BACK_N); drawDynamic(c, 'back');
-    drawStatic(c, BACK_N); drawDynamic(c, 'front'); }
+    drawStatic(c, BACK_N); drawCat(c); drawDynamic(c, 'front'); drawCatFood(c); }
   drawCards(c);
   if (G.screen === 'play' || G.screen === 'title') drawHud(c);
   drawFx(c);
@@ -389,7 +394,7 @@ function dropRegions() {
   if (isS2()) out.push(...S2.dropRegions());
   for (const c of G.customers) if ((c.state === 'wait' || c.state === 'enter') && c.spot != null) { const r = sh24(spotRect(c.spot)); r.h = Math.min(r.h, AN.backEdgeY - r.y); out.push(R_('递:客人' + c.spot, 'drop', r)); }
   if (!isS2()) { out.push(R_('放:肉饼进汉堡', 'drop', SP.burgerBoard), R_('放:肉饼进汉堡', 'drop', sh24(SP.burgerBoard)));
-    if (has('warm')) for (let i = 0; i < 2; i++) { const a = AN.warm[i].p; out.push(E_('放:保温位' + i, 'drop', a[0], a[1], 30), E_('放:保温位' + i, 'drop', a[0], a[1] + 24, 30)); } }
+    if (has('warm')) warmA().forEach((w, i) => { const a = w.p, R = WARM_DROP(); out.push(E_('放:保温位' + i, 'drop', a[0], a[1], R), E_('放:保温位' + i, 'drop', a[0], a[1] + 24, R)); }); }
   return out;
 }
 // 范围图：和 down() 用的是同一张单子
@@ -430,6 +435,66 @@ function autoFlip(dt) {
     for (const it of p.slots) if (it && !it.held && AUTO_FLIP[it.kind] && it.down === 'A' && it.tB === 0 && it.tA >= AUTO_FLIP[it.kind] && G.autoArm[pi] === 0) { flipItem(it); G.autoArm[pi] = ARM_T; } });
 }
 function sp(c, id) { const m = SP[id]; if (m && IMG[id]) c.drawImage(IMG[id], m.x, m.y, m.w, m.h); }
+
+/* ---------- 猫猫员工（cat）：只干一件事，锅里两面都熟了的东西端到空的保温盘上 ---------- */
+// 站在饮料机和冰淇淋柜中间那条缝里、灶台正前方；x 是身子中线，foot 是脚底，ap 是一格多大
+const CAT = { x: 173, foot: 399, ap: 2.25 };
+const CAT_REACH = 0.22, CAT_FLY = 0.55, CAT_BACK = 0.2, CAT_REST = 0.6;   // 伸爪、飞过去、收回来，端完歇一下
+const WARM_DROP = () => has('warm2') ? 22 : 30;
+// 猫正往哪只盘里端（还没落下）：那只盘先给它留着
+const catPlate = () => { const j = G.cat && G.cat.job; return j && !j.landed ? j.plate : -1; };
+function catStep(dt) {
+  const k = G.cat; if (!k) return;
+  k.t += dt;
+  if (!has('cat') || !has('warm')) return;
+  const j = k.job;
+  if (j) {
+    j.t += dt;
+    if (!j.landed && j.t >= CAT_REACH + CAT_FLY) { G.warm[j.plate] = j.it; j.it.flip = 0; j.landed = true; }
+    if (j.t >= CAT_REACH + CAT_FLY + CAT_BACK) { k.job = null; k.cd = CAT_REST; }
+    return;
+  }
+  k.cd = Math.max(0, k.cd - dt); if (k.cd > 0) return;
+  let plate = -1; for (let i = 0; i < warmN(); i++) if (!G.warm[i]) { plate = i; break; }
+  if (plate < 0) return;
+  // 手指按着的（哪怕还没拖动）不碰；糊了、没熟的不碰；挑熟得最久的那样先端
+  const touched = new Set([...G.drags.values()].filter(d => d.src.type === 'pan').map(d => d.src.pi + '/' + d.src.si));
+  let best = null;
+  G.pans.forEach((p, pi) => { if (!panOn(pi)) return;
+    p.slots.forEach((it, si) => { if (!it || it.held || touched.has(pi + '/' + si) || statusOf(it) !== 'ok') return;
+      const heat = it.tA + it.tB; if (!best || heat > best.heat) best = { it, pi, si, heat }; }); });
+  if (!best) return;
+  const { it, pi, si } = best, [x, y] = itemXY(pi, si), a = slotA(pi, si), s0 = a.sx / AN.panRef.sx * (panA(pi).k || 1);
+  G.pans[pi].slots[si] = null;   // 从这一刻起它在猫手里：锅里没了，点不到，也不再煎
+  k.job = { it, plate, t: 0, from: [x, y, s0], dir: x < CAT.x ? 'L' : 'R', landed: false };
+}
+function drawCat(c) {
+  if (!has('cat') || !G.cat) return;
+  const k = G.cat, j = k.job, full = G.warm.slice(0, warmN()).every(Boolean);
+  let pose = 'idle', dx = 0, dy = 0;
+  if (j && j.t < CAT_REACH) { pose = j.dir === 'L' ? 'reachL' : 'reachR'; dy = -2; dx = j.dir === 'L' ? -1 : 1; }
+  else if (j && j.t < CAT_REACH + CAT_FLY) { pose = 'reachR'; dy = -1; dx = 1; }
+  else if (!j && full) pose = 'shrug';
+  const blink = !j && k.t % 3.4 > 3.25;
+  const ap = CAT.ap, w = STAFF.w * ap, h = STAFF.h * ap;
+  c.fillStyle = 'rgba(40,28,20,.18)'; c.beginPath(); c.ellipse(CAT.x, CAT.foot - 1, w * .32, 3, 0, 0, 7); c.fill();
+  c.imageSmoothingEnabled = false;
+  c.drawImage(staffCatSprite(pose, blink), Math.round(CAT.x - w / 2 + dx), Math.round(CAT.foot - h + dy), w, h);
+  c.imageSmoothingEnabled = true;
+}
+// 端着的那一样：先在锅里被拎起来一点，再沿一道小弧线落到盘上，边飞边从锅里的大小变成盘上的大小
+function drawCatFood(c) {
+  const j = G.cat && G.cat.job; if (!j || j.landed || !has('cat')) return;
+  const a = warmA()[j.plate], [x0, y0, s0] = j.from, s1 = a.sx / AN.panRef.sx, lift = 5;
+  // ground：不算弧线时它在台面上的位置，影子落在这儿
+  let x = x0, ground = y0, y = y0 - lift * sstep(0, CAT_REACH, j.t), s = s0;
+  if (j.t >= CAT_REACH) {
+    const u = Math.min(1, (j.t - CAT_REACH) / CAT_FLY), e = sstep(0, 1, u);
+    x = x0 + (a.p[0] - x0) * e; ground = y0 + (a.p[1] - y0) * e; y = ground - lift * (1 - e) - 24 * Math.sin(Math.PI * u); s = s0 + (s1 - s0) * e;
+  }
+  c.fillStyle = 'rgba(60,45,35,.12)'; c.beginPath(); c.ellipse(x + 2, ground + 8 * s, 16 * s, 4 * s, 0, 0, 7); c.fill();
+  drawPanLoose(c, j.it, x, y, s);
+}
 const BACK_N = 5;   // STATIC 里前五个是后排
 function drawStatic(c, from = 0, to = STATIC.length) {
   if (from === 0) sp(c, 'counter');
@@ -439,7 +504,7 @@ function drawStatic(c, from = 0, to = STATIC.length) {
     if (id === 'STOVE') id = 'stove_' + panSize();
     if (id === 'PAN2') { if (!has('pan2')) continue; id = 'pan2'; }
     if (id === 'ARMS') { drawArms(c); continue; }
-    if (id === 'WARM') id = 'warm';   // 锅边那列浅盘一直摆着；买了保温位以后才能往上放东西
+    if (id === 'WARM') id = has('warm2') && SP.warm4 ? 'warm4' : 'warm';   // 锅边那列浅盘一直摆着；买了保温位以后才能往上放东西；加了盘子换四只的那张
     sp(c, id);
     if (id === 'trash' && movedDrags().some(d => overTrash(d.x, d.y))) { c.fillStyle = 'rgba(255,255,255,.18)'; const m = SP.trash; c.fillRect(m.x, m.y, m.w, m.h * .4); }
   }
@@ -544,7 +609,7 @@ function drawPanDyn(c) {
     c.restore();
   }
   // 保温位
-  if (has('warm')) AN.warm.forEach((a, i) => { const it = G.warm[i]; if (it && !it.held) drawPanLoose(c, it, a.p[0], a.p[1], a.sx / AN.panRef.sx); });
+  if (has('warm')) warmA().forEach((a, i) => { const it = G.warm[i]; if (it && !it.held) drawPanLoose(c, it, a.p[0], a.p[1], a.sx / AN.panRef.sx); });
 }
 function drawDynamic(c, which) {
   if (which === 'back') return drawPanDyn(c);
@@ -700,10 +765,10 @@ function targets1() {
   for (let pi = 0; pi < 2; pi++) { if (!panOn(pi)) continue;
     G.pans[pi].slots.forEach((it, si) => { if (!it) return; const [sx, sy] = itemXY(pi, si), r = slotA(pi, si).sx * .42;
       L.push(TGT(`锅${pi + 1}·${it.kind}(点=翻面)`, 'drag', { c: [sx, sy], rx: r, ry: r / 1.3 }, (x, y) => startDrag({ food: { t: it.kind, item: it }, item: it, src: { type: 'pan', pi, si }, x, y, tapFlip: true }))); }); }
-  const keepOut = [0, 1, 2].map(i => ({ r: tapRect(i) })).concat(has('warm') ? AN.warm.map(a => ({ c: a.p, rx: 30, ry: 30 })) : []);
+  const keepOut = [0, 1, 2].map(i => ({ r: tapRect(i) })).concat(has('warm') ? warmA().map(a => ({ c: a.p, rx: WARM_DROP(), ry: WARM_DROP() })) : []);
   for (let pi = 0; pi < 2; pi++) if (panOn(pi) && handleSeg(pi)) L.push(TGT(`锅柄${pi + 1}(全翻)`, 'tap', { seg: handleSeg(pi), w: 12, not: keepOut }, () => { G.pans[pi].toss = .2; G.pans[pi].slots.forEach(it => it && flipItem(it)); }));
   for (const k of ['egg', 'bacon', 'sausage', 'patty']) L.push(TGT('盒:' + k, 'tap', { r: solidR('bin_' + k) }, x => { if (!addToPan(k)) fx(x, SP['bin_' + k].y - 6, '锅满了', C.bad); }));
-  if (has('warm')) for (let i = 0; i < 2; i++) { const a = AN.warm[i].p, it = G.warm[i]; if (it) L.push(TGT('保温位' + i, 'drag', { c: a, rx: 26, ry: 26 }, (x, y) => startDrag({ food: { t: it.kind, item: it }, item: it, src: { type: 'warm', i }, x, y }))); }
+  if (has('warm')) warmA().forEach((w, i) => { const a = w.p, it = G.warm[i], r = has('warm2') ? 19 : 26; if (it) L.push(TGT('保温位' + i, 'drag', { c: a, rx: r, ry: r }, (x, y) => startDrag({ food: { t: it.kind, item: it }, item: it, src: { type: 'warm', i }, x, y }))); });
   for (const k of ['bun', 'cheese', 'lettuce', 'tomato']) L.push(TGT('碟:' + k, 'tap', { r: solidR('dish_' + k, 1) }, () => burgerAdd(k, SP['dish_' + k])));
   if (G.burger.length) L.push(TGT('汉堡', 'drag', { r: burgerRect() }, (x, y) => startDrag({ food: { t: 'burger', layers: G.burger.slice(), done: burgerDone() }, src: { type: 'burger' }, x, y })));
   L.push(TGT('碟:饭', 'tap', { r: solidR('dish_rice', 1) }, (x, y) => { if (G.sushi) fx(x, y - 30, '板上已经有一个了', C.bad); else G.sushi = { top: null, press: 0, done: false }; }));
@@ -806,8 +871,12 @@ function drop(d, x, y) {
     if (burgerDone()) return fx(x, y - 40, '这个已经叠好了', C.bad);
     G.burger.push('patty'); consume(d.src); return;
   }
-  if (d.item && has('warm')) for (let i = 0; i < 2; i++) { const a = AN.warm[i].p;
-    if (!G.warm[i] && (Math.hypot(x - a[0], yy - a[1]) < 30 || Math.hypot(x - a[0], y - a[1]) < 30)) { consume(d.src); G.warm[i] = d.item; d.item.flip = 0; return; } }
+  // 保温盘：两只的时候和原来一样按顺序认（半径 30）；四只的时候挑离手指最近的那只空盘（半径 22）。猫正往哪只盘里端，那只先空着也不收
+  if (d.item && has('warm')) { const R = WARM_DROP(), res = catPlate(); let hit = -1, bd = 1e9;
+    warmA().forEach((w, i) => { const a = w.p; if (G.warm[i] || i === res) return;
+      const dd = Math.min(Math.hypot(x - a[0], yy - a[1]), Math.hypot(x - a[0], y - a[1]));
+      if (dd < R && (has('warm2') ? dd < bd : hit < 0)) { hit = i; bd = dd; } });
+    if (hit >= 0) { consume(d.src); G.warm[hit] = d.item; d.item.flip = 0; return; } }
 }
 
 /* ---------- 界面 ---------- */
@@ -849,7 +918,7 @@ function showShop(back) {
   // 最贵那档要先把这家别的升级都买齐
   const lockedOf = it => (it.need && !has(it.need)) || (it.needAll && list.some(o => o.k !== it.k && o.k !== 'unlock2' && !has(o.k)));
   const rows = list.map(it => { const own = has(it.k), locked = lockedOf(it), can = G.coins >= it.price && !locked;
-    const btn = own ? '<button class="ghost" disabled>有了</button>' : locked ? `<button class="ghost" disabled>${it.needAll ? '先买齐别的' : '先换' + it.needName}</button>` : `<button data-k="${it.k}" ${can ? '' : 'disabled'}>${it.price}</button>`;
+    const btn = own ? '<button class="ghost" disabled>有了</button>' : locked ? `<button class="ghost" disabled>${it.needAll ? '先买齐别的' : it.needText || '先换' + it.needName}</button>` : `<button data-k="${it.k}" ${can ? '' : 'disabled'}>${it.price}</button>`;
     return `<li><div class="t"><div class="n">${it.name}</div><div class="d">${it.desc}</div></div>${btn}</li>`; }).join('');
   showPanel(`<h2>小店 · ${SHOP_NAME[G.shop]}</h2><p class="purse">口袋里 ${G.coins}</p><ul class="shop">${rows}</ul>
     <div class="btns"><button class="ghost" id="back">回去</button><button id="next">开摊</button></div>`);

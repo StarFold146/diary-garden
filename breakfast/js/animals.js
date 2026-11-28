@@ -86,3 +86,44 @@ function shade(hex, k) {
   const f = v => Math.max(0, Math.min(255, Math.round(k < 0 ? v * (1 + k) : v + (255 - v) * k)));
   return `rgb(${f(r)},${f(g)},${f(b)})`;
 }
+
+// 店里的猫猫员工：和客人猫同一套画法（同样的头、耳朵、自动描边），深灰毛，系橘色围裙，露出两只脚，站在台面这一侧
+// pose：idle 站着 / reachL reachR 朝左上、右上伸一只爪 / shrug 盘子满了，两手一摊
+export const STAFF = { w: 16, h: 21 };
+const STAFF_COL = { b: '#78707b', l: '#f1e9dd', p: '#ee9d92', a: '#e3863e', s: '#b5622c', o: OUTLINE };
+const staffCache = new Map();
+export function staffCatSprite(pose = 'idle', blink = false) {
+  const key = pose + (blink ? 1 : 0);
+  if (staffCache.has(key)) return staffCache.get(key);
+  const SW = STAFF.w, SH = STAFF.h, g = Array.from({ length: SH }, () => Array(SW).fill('.'));
+  const f = (x, y, w, h, ch) => { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) if (i >= 0 && i < SW && j >= 0 && j < SH) g[j][i] = ch; };
+  // 头：客人猫那颗头整体右移一格
+  f(4, 2, 1, 2, 'b'); f(5, 3, 1, 1, 'b'); f(11, 2, 1, 2, 'b'); f(10, 3, 1, 1, 'b');
+  f(4, 4, 8, 7, 'b'); f(3, 5, 10, 5, 'b'); f(4, 3, 1, 1, 'p'); f(11, 3, 1, 1, 'p');
+  f(6, 9, 4, 1, 'l'); f(7, 8, 2, 1, 'p');
+  // 身子和围裙：脖子上两根带子，胸前一块，腰上一道系带，下摆带个小口袋
+  f(5, 11, 6, 7, 'b');
+  f(6, 11, 1, 1, 's'); f(9, 11, 1, 1, 's'); f(6, 12, 4, 2, 'a'); f(5, 14, 6, 1, 's'); f(5, 15, 6, 3, 'a'); f(7, 16, 2, 1, 's');
+  // 两只脚
+  f(5, 18, 2, 1, 'b'); f(9, 18, 2, 1, 'b'); f(5, 19, 2, 1, 'l'); f(9, 19, 2, 1, 'l');
+  // 胳膊
+  const armDown = x => { f(x, 12, 1, 3, 'b'); f(x, 15, 1, 1, 'l'); };
+  // 伸爪：先平着出肩，再离开脑袋一格往上举，爪尖是浅色；摊手：胳膊平着往外，爪心朝上。d=1 是右手，-1 是左手（左右对称：x 和 15-x）
+  const M = (x, w, d) => d > 0 ? x : 15 - x - w + 1;
+  const armUp = d => { f(M(11, 2, d), 12, 2, 1, 'b'); f(M(13, 1, d), 10, 1, 3, 'b'); f(M(14, 1, d), 8, 1, 3, 'b'); f(M(14, 1, d), 7, 1, 1, 'l'); };
+  const armOut = d => { f(M(11, 3, d), 13, 3, 1, 'b'); f(M(14, 1, d), 12, 1, 2, 'b'); f(M(14, 1, d), 11, 1, 1, 'l'); };
+  if (pose === 'reachL') { armUp(-1); armDown(11); }
+  else if (pose === 'reachR') { armDown(4); armUp(1); }
+  else if (pose === 'shrug') { armOut(-1); armOut(1); }
+  else { armDown(4); armDown(11); }
+  const filled = (i, j) => i >= 0 && i < SW && j >= 0 && j < SH && g[j][i] !== '.' && g[j][i] !== 'o';
+  for (let j = 0; j < SH; j++) for (let i = 0; i < SW; i++) if (g[j][i] === '.' && (filled(i - 1, j) || filled(i + 1, j) || filled(i, j - 1) || filled(i, j + 1))) g[j][i] = 'o';
+  const cv = document.createElement('canvas'); cv.width = SW; cv.height = SH;
+  const c = cv.getContext('2d');
+  for (let j = 0; j < SH; j++) for (let i = 0; i < SW; i++) { const ch = g[j][i]; if (ch === '.') continue; c.fillStyle = STAFF_COL[ch]; c.fillRect(i, j, 1, 1); }
+  const px = (x, y, w = 1, h = 1) => { c.fillStyle = EYE; c.fillRect(x, y, w, h); };
+  // 眼睛：平时两格高的竖眼；眨眼、摊手时闭成一条线
+  for (const x of [5, 10]) { if (pose === 'shrug') px(x - (x < 8 ? 1 : 0), 7, 2, 1); else if (blink) px(x, 7); else px(x, 6, 1, 2); }
+  staffCache.set(key, cv);
+  return cv;
+}

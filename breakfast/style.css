@@ -11,7 +11,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:var(--wall);color:var(
   background:rgba(28,22,18,.45);padding:16px;box-sizing:border-box}
 #panel[hidden]{display:none}
 #card{width:min(300px,100%);background:var(--card);border-radius:14px;padding:26px 22px 20px;box-sizing:border-box;
-  box-shadow:0 10px 30px rgba(75,66,72,.12);animation:in .22s ease-out}
+  box-shadow:0 10px 30px rgba(75,66,72,.12);animation:in .22s ease-out;
+  max-height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch}
 @keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
 #card h1{margin:0 0 4px;font-size:22px;font-weight:600;letter-spacing:.12em}
 #card h2{margin:0 0 14px;font-size:17px;font-weight:600;letter-spacing:.06em}
