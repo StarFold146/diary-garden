@@ -3,7 +3,7 @@
 import { PanGL, newEgg, labelOf, drawEggIcon, sstep } from './egg.js';
 import { rr, drawCrab, drawSmoke } from './art.js';
 import { animalSprite, KINDS, ANIMAL, staffCatSprite, staffCatHead, STAFF, CAT_COATS, COAT_KEYS } from './animals.js';
-import { createShop2, SHOP2_NAME } from './shop2.js';
+import { createShop2, SHOP2_NAME, SHOP2_LIST } from './shop2.js';
 
 /* ---------- 可调的数（规则和第一版一样） ---------- */
 const DAY_LEN = 150, COOK_SPEED = 1.6, SIDE_OK = 6.5, SIDE_BURN = 20;
@@ -89,8 +89,10 @@ const G = Object.assign(load(), {
 if (qs.get('shop') === '2') { G.unlocked2 = true; G.shop = 2; G.day = G.s2.day; G.owned = G.s2.owned; }
 if (qs.get('day')) G.day = Math.max(1, +qs.get('day') | 0);
 // ?test=all：试玩用，把第一家店的升级全开（猫猫、自动化都在），不写存档，关掉页面就当没来过
+// 带上 ?shop=2 就是第二家的升级全开（试中式店的自动化）
 const TEST_ALL = qs.get('test') === 'all';
-if (TEST_ALL) { G.shop = 1; G.owned = Object.fromEntries(SHOP.map(u => [u.k, true])); G.s1 = { day: G.day, owned: G.owned }; }
+if (TEST_ALL && qs.get('shop') === '2') { G.owned = Object.fromEntries(SHOP2_LIST.map(u => [u.k, true])); G.s2 = { day: G.day, owned: G.owned }; }
+else if (TEST_ALL) { G.shop = 1; G.owned = Object.fromEntries(SHOP.map(u => [u.k, true])); G.s1 = { day: G.day, owned: G.owned }; }
 const has = k => !!G.owned[k];
 // 保温盘：买了「加两个盘子」是四只（换一张四只盘的图和四个落点），不然还是原来那两只
 const warmN = () => has('warm2') ? 4 : 2;

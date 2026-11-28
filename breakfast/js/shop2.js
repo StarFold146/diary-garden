@@ -8,7 +8,7 @@ export const SHOP2_LIST = [
   { k: 'tray3', name: '竹托加个位置', desc: '装好袋的煎饼能多放一个', price: 80 },
   { k: 'straw4', name: '草靶多插两串', desc: '做好的糖葫芦能先插四串', price: 90 },
   { k: 'fastUrn', name: '保温桶出得快', desc: '接一杯豆浆牛奶只要一半时间', price: 70 },
-  { k: 'auto', name: '自动化', desc: '摊面糊点一下自己转开，煎饼到点翻面，油条糖球炸好自己捞起', price: 480, needAll: true },
+  { k: 'auto', name: '自动化', desc: '摊面糊点一下自己转开，煎饼到点翻面，油条糖球炸好自己捞起，糖葫芦放上糖锅自己裹好', price: 480, needAll: true },
 ];
 const TOPS = ['crisp', 'ham', 'loin', 'chicken', 'lettuce', 'floss', 'potato', 'scallion', 'cilantro'];
 let FRY_ID = 0;
@@ -17,7 +17,7 @@ const TOP_NAME = { crisp: '薄脆', youtiao: '油条', ham: '火腿肠', loin: '
 // 火候（秒）：煎饼两面、炸锅
 const JB = { A_OK: 5, A_BURN: 16, B_OK: 4, B_BURN: 15 };
 const FRY = { OK: 5, DARK: 12, BURN: 14 };
-const THL = { DIP_OK: 0.6, DIP_BURN: 3.2, MAX: 5 };   // 蘸糖：少于 0.6 秒挂不上，超过 3.2 秒熬糊
+const THL = { DIP_OK: 0.6, DIP_BURN: 3.2, MAX: 5, AUTO: 1.3 };   // 蘸糖：少于 0.6 秒挂不上，超过 3.2 秒熬糊；自动化泡到 1.3 秒出锅（绿段中间偏前，离糊远）
 const FILL = 2.4;
 const FRUITS = ['strawberry', 'grape', 'hawthorn', 'blueberry'];
 const FRUIT_NAME = { strawberry: '草莓', grape: '青提', hawthorn: '山楂', blueberry: '蓝莓' };
@@ -100,6 +100,9 @@ export function createShop2(K) {
   function autoStep(dt) {
     S.armT = Math.max(0, (S.armT || 0) - dt); S.netT = Math.max(0, (S.netT || 0) - dt);
     for (const it of S.fry.slice()) if (it.lift != null) { it.lift += dt; if (it.lift >= LIFT_T) { it.lift = null; fryOut(it, null, null); } }
+    // 糖锅：放下的那串自己泡，到绿段就出锅回串板，等着点缀或插草靶（和手蘸好的一样）
+    const t = S.thl;
+    if (t && t.autoDip) { t.dipT += dt; if (t.dipT >= THL.AUTO) { t.coat = t.autoDip; t.coatQ = 'ok'; t.autoDip = null; t.dipT = 0; t.buzzed = false; } }
     if (!has('auto')) return;
     const j = S.jb;
     // 煎饼：蛋抹开了、贴锅那面熟了，铲子过来翻
@@ -123,6 +126,12 @@ export function createShop2(K) {
     // 捞篱：先往锅里探下去，再抬起来回到立着的位置
     const p = S.netT > 0 ? 1 - S.netT / LIFT_T : 0, m = SP().d_auto_fryBasket, dir = AN().fryer.cx < m.x + m.ax ? -1 : 1;
     K.spRot(c, 'd_auto_fryBasket', p > 0 ? dir * Math.sin(Math.PI * p) * 1.5 : 0);
+  }
+  // 自动裹糖：签子立在锅里左右晃着转、上下点一点，旁边一只小圈走进度（和杯子接豆浆那只一样）
+  function drawAutoDip(c) {
+    const t = S.thl, a = AN().syrup[t.autoDip].p, ang = Math.sin(G.clock * 7) * 0.22, bob = Math.sin(G.clock * 11) * 2;
+    paintSkewer(c, thlLook(t), a[0], a[1] + 2 + bob, Math.sin(ang) * 96, -Math.cos(ang) * 96, 8);
+    ring(c, a[0] + 24, a[1] - 34, Math.min(1, t.dipT / THL.AUTO), '#7cc45a');
   }
   function drawJbArm(c) {
     if (!has('auto') || !SP().d_auto_armJb) return;
@@ -153,10 +162,10 @@ export function createShop2(K) {
       else if (!j.flipped) ids.add('griddle');                                      // 点一下翻面
       else if (!j.sauce) { ids.add('sauce_sweet'); ids.add('sauce_spicy'); }       // 刷酱
       else if (!j.crisp) { ids.add('top_crisp'); if (S.basket.some(Boolean)) ids.add('basket'); }   // 放薄脆或油条
-      else ids.add('bags');                                                         // 加料，好了点纸袋
+      else { ids.add('bags'); ids.add('griddle'); }                                 // 加料，好了点纸袋或再点一下饼
     }
     const t = S.thl;
-    if (t && !K.dragged('thl')) {
+    if (t && !K.dragged('thl') && !t.autoDip) {   // 锅里自己裹着的时候不催
       if (!t.coat) {
         if (canFlat(t)) ids.add('skewerBoard');                                     // 点签子压扁
         else if (t.flat && !t.topper) { ids.add('fruit_strawberry'); ids.add('fruit_blueberry'); }   // 点草莓或蓝莓铺上
@@ -495,13 +504,14 @@ export function createShop2(K) {
   function drawFront(c) {
     const an = AN();
     // 串签板上正在做的那串
-    if (S.thl && !K.dragged('thl')) { const m = SP().skewerBoard, y = m.y + m.h * 0.4; paintSkewer(c, thlLook(S.thl), m.x + 44, y, m.w - 54, -5, 10.5); }
+    if (S.thl && !K.dragged('thl') && !S.thl.autoDip) { const m = SP().skewerBoard, y = m.y + m.h * 0.4; paintSkewer(c, thlLook(S.thl), m.x + 44, y, m.w - 54, -5, 10.5); }
     // 草靶上插着的：签子往下扎进草里，果子在上头
     strawSlots().map(i => [i, an.straw[i]]).sort((u, v) => u[1].base[1] - v[1].base[1]).forEach(([i, a]) => {
       const f = S.straw[i]; if (!f || K.dragged('straw', s => s.i === i)) return;
       const q = strawGeom(i, f); paintSkewer(c, f, q.tip[0], q.tip[1], q.dx, q.dy, q.r);
     });
     potDecor(c);
+    if (S.thl && S.thl.autoDip) drawAutoDip(c);
     if (has('auto')) for (const k of ['soy', 'milk']) { const on = Object.values(S.cups).some(cu => cu && cu.kind === k && cu.fill < 1); K.sp(c, `d_auto_lamp_${k}_${on ? 'on' : 'off'}`); }
     // 杯垫上的杯子
     for (const k in S.cups) { const cu = S.cups[k]; if (!cu || K.dragged('cup', s => s.k === k)) continue;
@@ -538,7 +548,7 @@ export function createShop2(K) {
         c.fillStyle = '#6d655e'; c.beginPath(); c.ellipse(a[0], a[1] - 8, 3.5, 2, 0, 0, 7); c.fill();
       }
     }
-    const t = S.thl; if (t && t.dipping) { const a = sy[t.dipping].p, z = dipZone(t.dipT), pulse = 0.5 + 0.5 * Math.sin(G.clock * 12);
+    const t = S.thl, pk = t && (t.dipping || t.autoDip); if (pk) { const a = sy[pk].p, z = t.autoDip ? 'ok' : dipZone(t.dipT), pulse = 0.5 + 0.5 * Math.sin(G.clock * 12);
       if (z !== 'short') { c.strokeStyle = z === 'ok' ? `rgba(110,200,90,${0.6 + 0.4 * pulse})` : z === 'warn' ? '#f08a24' : '#d8342a'; c.lineWidth = z === 'ok' ? 2.5 + pulse * 1.5 : 3; c.beginPath(); c.ellipse(a[0], a[1], 17 + (z === 'ok' ? pulse : 0), 8, 0, 0, 7); c.stroke(); } }
   }
   const dipZone = t => t < THL.DIP_OK ? 'short' : t < THL.DIP_BURN - 0.8 ? 'ok' : t < THL.DIP_BURN ? 'warn' : 'burnt';
@@ -609,11 +619,12 @@ export function createShop2(K) {
     // 草靶：每串认上头那一段（从签尖往下六成），四串签尖横向间隔 30
     for (const i of strawSlots()) { const f = S.straw[i]; if (!f) continue; const q = strawGeom(i, f), b = [q.tip[0] + q.dx, q.tip[1] + q.dy];
       T('草靶' + i, 'drag', { seg: [q.tip[0], q.tip[1], q.tip[0] + (b[0] - q.tip[0]) * 0.6, q.tip[1] + (b[1] - q.tip[1]) * 0.6], w: 11 }, (x, y) => start({ food: f, src: { type: 'straw', i }, x, y })); }
-    T('串板', S.thl ? 'drag' : 'info', { r: solid('skewerBoard') }, (x, y) => {
+    T('串板', S.thl && !S.thl.autoDip ? 'drag' : 'info', { r: solid('skewerBoard') }, (x, y) => {
       if (!S.thl) fx(x, y - 30, '点果碗，往签子上串', C.mute);
+      else if (S.thl.autoDip) fx(x, y - 30, '糖锅里正裹着，等它出锅', C.mute);
       else start({ food: { t: 'thlRaw' }, src: { type: 'thl' }, x, y, thlTap: true }); });
     T('糖锅座(只弹字)', 'info', { r: solid('syrupWarmer') }, (x, y) => { const k = potAt(x, y), open = coatsOpen();
-      fx(x, y - 30, k && !open.includes(k) ? `${COAT_NAME[k]}第 ${k === 'white' ? 2 : 3} 天才有人点` : S.thl ? '把签子拖进糖锅里按住' : '先串一串', C.mute); });
+      fx(x, y - 30, k && !open.includes(k) ? `${COAT_NAME[k]}第 ${k === 'white' ? 2 : 3} 天才有人点` : !S.thl ? '先串一串' : S.thl.autoDip ? '正自己裹着，等它出锅' : has('auto') ? '把签子拖进糖锅里放下' : '把签子拖进糖锅里按住', C.mute); });
     T('草靶(只弹字)', 'info', { r: solid('straw') }, (x, y) => fx(x, y - 30, '做好的糖葫芦插在这里', C.mute));
     // 杯子：按杯心，左右各 13，三只之间留出缝
     for (const k of ['a', 'b', 'c']) { const cu = S.cups[k], a = AN().cups[k].p; if (cu) T('杯' + k, 'drag', { r: { x: a[0] - 13, y: a[1] - 38, w: 26, h: 48 } }, (x, y) => start({ food: { t: 'cup', cup: cu }, src: { type: 'cup', k }, x, y })); }
@@ -635,6 +646,7 @@ export function createShop2(K) {
     const say = t => fx(x, y - 30, t, C.bad);
     if (!S.thl) { S.thl = { fruits: [k], flat: false, topper: null, coat: null, coatQ: null, deco: null, dipping: null, dipT: 0 }; return; }
     const t = S.thl;
+    if (t.autoDip) return say('这串还在糖锅里');
     if (t.coat) return say('这串已经裹好糖了');
     if (t.flat) { if (t.topper) return say('上面已经铺好了'); if (k !== 'strawberry' && k !== 'blueberry') return say('高级款上面铺草莓或蓝莓'); t.topper = k; return; }
     if (t.fruits.length >= THL.MAX) return say('一串最多五颗');
@@ -691,13 +703,13 @@ export function createShop2(K) {
       const j = S.jb; if (!j) return true;
       if (!j.eggDrop) fx(x, y - 30, '先打个蛋', C.bad);
       else if (!j.flipped) { j.flipped = true; j.flipAnim = 0.3; }
-      else fx(x, y - 30, '已经翻过了，刷酱加料', C.mute);
+      else bagIt(x, y);   // 翻过面以后再点饼：齐了就折起来装袋，和点纸袋一样；没齐就说还差什么
       return true;
     }
     if (d.thlTap) {
       const t = S.thl; if (!t) return true;
       if (canFlat(t)) { t.flat = true; return true; }
-      if (!t.coat) fx(x, y - 30, t.flat && !t.topper ? '点草莓或蓝莓铺在上面' : '拖进糖锅里按住蘸一下', C.mute);
+      if (!t.coat) fx(x, y - 30, t.flat && !t.topper ? '点草莓或蓝莓铺在上面' : has('auto') ? '拖进糖锅里放下，自己裹' : '拖进糖锅里按住蘸一下', C.mute);
       else if (t.coatQ === 'burnt') fx(x, y - 30, '熬糊了，拖进垃圾桶', C.bad);
       else thlToStraw(x, y);
       return true;
@@ -766,6 +778,7 @@ export function createShop2(K) {
         t.dipping = null;
         if (t.coat) return fx(x, y - 40, '已经裹过糖了', C.bad), true;
         if (t.flat && !t.topper) return fx(x, y - 40, '先铺草莓或蓝莓', C.bad), true;
+        if (t.dipT < THL.DIP_OK && has('auto')) { t.autoDip = k; return true; }   // 自动化：放下就留在锅里自己泡，泡够了自己出锅
         if (t.dipT < THL.DIP_OK) { t.dipT = 0; t.buzzed = false; return fx(x, y - 40, '没挂上糖，按住多泡一会儿', C.bad), true; }
         t.coat = k; t.coatQ = t.dipT > THL.DIP_BURN ? 'burnt' : 'ok'; t.dipT = 0; t.buzzed = false;
         if (t.coatQ === 'burnt') fx(x, y - 40, '泡太久，熬糊了', C.bad);
