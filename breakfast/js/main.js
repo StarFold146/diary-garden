@@ -34,7 +34,7 @@ const SHOP = [
   { k: 'fastdrink', name: '快一点的饮料机', desc: '接一杯只要一半时间', price: 70 },
   { k: 'pan2', name: '第二口锅', desc: '旁边再开一口小锅，多两个位置', price: 320, need: 'panL', needName: '大锅' },
   { k: 'cat', name: '聘请猫猫员工', desc: '锅里两面煎好的东西，猫猫帮你端到空着的保温盘上。翻面和递给客人还是你来', price: 400, need: 'warm', needText: '先买保温位' },
-  { k: 'auto', name: '自动化', desc: '煎蛋和肉饼到点自己翻面', price: 520, needAll: true },
+  { k: 'auto', name: '自动化', desc: '煎蛋、肉饼、培根、香肠到点自己翻面', price: 520, needAll: true },
 ];
 const PRICE = { egg: 3, bacon: 4, sausage: 4, drink: 3, sushi: 5 };
 const SLOTS1_BY = { s: [[0, 0]], m: [[-0.5, 0.05], [0.5, -0.05]], l: [[-0.45, 0.42], [0.45, 0.42], [-0.45, -0.42], [0.45, -0.42]] }, SLOTS2 = [[-0.5, 0.26], [0.5, -0.26]];
@@ -68,6 +68,7 @@ function load() {
   return { coins: s.coins | 0, unlocked2: !!s.unlocked2, shop, s1, s2, day: cur.day, owned: cur.owned, catCoat: COAT_KEYS.includes(s.catCoat) ? s.catCoat : 'gray' };
 }
 function save() {
+  if (qs.get('test') === 'all') return;   // 试玩不动真存档
   const cur = G.shop === 2 ? G.s2 : G.s1; cur.day = G.day; cur.owned = G.owned;
   try { localStorage.setItem(SAVE_KEY, JSON.stringify({ coins: G.coins, unlocked2: G.unlocked2, shop: G.shop, s1: G.s1, s2: G.s2, catCoat: G.catCoat })); } catch (e) {}
 }
@@ -87,6 +88,9 @@ const G = Object.assign(load(), {
 });
 if (qs.get('shop') === '2') { G.unlocked2 = true; G.shop = 2; G.day = G.s2.day; G.owned = G.s2.owned; }
 if (qs.get('day')) G.day = Math.max(1, +qs.get('day') | 0);
+// ?test=all：试玩用，把第一家店的升级全开（猫猫、自动化都在），不写存档，关掉页面就当没来过
+const TEST_ALL = qs.get('test') === 'all';
+if (TEST_ALL) { G.shop = 1; G.owned = Object.fromEntries(SHOP.map(u => [u.k, true])); G.s1 = { day: G.day, owned: G.owned }; }
 const has = k => !!G.owned[k];
 // 保温盘：买了「加两个盘子」是四只（换一张四只盘的图和四个落点），不然还是原来那两只
 const warmN = () => has('warm2') ? 4 : 2;
@@ -427,8 +431,8 @@ function drawArms(c) {
     spRot(c, id, t > 0 ? dir * Math.sin(Math.PI * (1 - t / ARM_T)) * 1.0 : 0);
   });
 }
-// 到点自己翻：只管煎蛋和肉饼，只翻一次（贴锅那面熟了、另一面还没碰过锅）
-const AUTO_FLIP = { egg: 5, patty: SIDE_OK };
+// 到点自己翻：煎蛋、肉饼、培根、香肠，只翻一次（贴锅那面熟了、另一面还没碰过锅）
+const AUTO_FLIP = { egg: 5, patty: SIDE_OK, bacon: SIDE_OK, sausage: SIDE_OK };   // 培根、香肠也到点翻（玩的人问的：自动化了为什么它俩还得手翻）
 function autoFlip(dt) {
   G.autoArm = G.autoArm.map(t => Math.max(0, t - dt));
   if (!has('auto')) return;
