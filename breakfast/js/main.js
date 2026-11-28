@@ -2,7 +2,7 @@
 'use strict';
 import { PanGL, newEgg, labelOf, drawEggIcon, sstep } from './egg.js';
 import { rr, drawCrab, drawSmoke } from './art.js';
-import { animalSprite, KINDS, ANIMAL, staffCatSprite, STAFF } from './animals.js';
+import { animalSprite, KINDS, ANIMAL, staffCatSprite, staffCatHead, STAFF, CAT_COATS, COAT_KEYS } from './animals.js';
 import { createShop2, SHOP2_NAME } from './shop2.js';
 
 /* ---------- 可调的数（规则和第一版一样） ---------- */
@@ -64,11 +64,12 @@ function load() {
   const shopData = d => ({ day: (d && d.day | 0) || 1, owned: d && d.owned && typeof d.owned === 'object' ? d.owned : {} });
   const s1 = s.s1 ? shopData(s.s1) : shopData(s), s2 = shopData(s.s2);
   const shop = s.shop === 2 && s.unlocked2 ? 2 : 1, cur = shop === 2 ? s2 : s1;
-  return { coins: s.coins | 0, unlocked2: !!s.unlocked2, shop, s1, s2, day: cur.day, owned: cur.owned };
+  // catCoat：猫猫员工的花色，存在 owned 外面；老存档没有就是深灰
+  return { coins: s.coins | 0, unlocked2: !!s.unlocked2, shop, s1, s2, day: cur.day, owned: cur.owned, catCoat: COAT_KEYS.includes(s.catCoat) ? s.catCoat : 'gray' };
 }
 function save() {
   const cur = G.shop === 2 ? G.s2 : G.s1; cur.day = G.day; cur.owned = G.owned;
-  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ coins: G.coins, unlocked2: G.unlocked2, shop: G.shop, s1: G.s1, s2: G.s2 })); } catch (e) {}
+  try { localStorage.setItem(SAVE_KEY, JSON.stringify({ coins: G.coins, unlocked2: G.unlocked2, shop: G.shop, s1: G.s1, s2: G.s2, catCoat: G.catCoat })); } catch (e) {}
 }
 function switchShop(n) {
   if (n === 2 && !G.unlocked2) return;
@@ -479,7 +480,7 @@ function drawCat(c) {
   const ap = CAT.ap, w = STAFF.w * ap, h = STAFF.h * ap;
   c.fillStyle = 'rgba(40,28,20,.18)'; c.beginPath(); c.ellipse(CAT.x, CAT.foot - 1, w * .32, 3, 0, 0, 7); c.fill();
   c.imageSmoothingEnabled = false;
-  c.drawImage(staffCatSprite(pose, blink), Math.round(CAT.x - w / 2 + dx), Math.round(CAT.foot - h + dy), w, h);
+  c.drawImage(staffCatSprite(pose, blink, G.catCoat), Math.round(CAT.x - w / 2 + dx), Math.round(CAT.foot - h + dy), w, h);
   c.imageSmoothingEnabled = true;
 }
 // 端着的那一样：先在锅里被拎起来一点，再沿一道小弧线落到盘上，边飞边从锅里的大小变成盘上的大小
@@ -898,7 +899,7 @@ function showTitle() {
   wirePicker(showTitle);
   card.querySelector('#go').onclick = startDay;
   const s = card.querySelector('#shop'); if (s) s.onclick = () => showShop(showTitle);
-  const r = card.querySelector('#reset'); if (r) r.onclick = () => { if (confirm('存档清掉，从第一天开始？')) { G.coins = 0; G.unlocked2 = false; G.s1 = { day: 1, owned: {} }; G.s2 = { day: 1, owned: {} }; G.shop = 1; G.day = 1; G.owned = G.s1.owned; useSet(1); save(); showTitle(); } };
+  const r = card.querySelector('#reset'); if (r) r.onclick = () => { if (confirm('存档清掉，从第一天开始？')) { G.coins = 0; G.unlocked2 = false; G.s1 = { day: 1, owned: {} }; G.s2 = { day: 1, owned: {} }; G.catCoat = 'gray'; G.shop = 1; G.day = 1; G.owned = G.s1.owned; useSet(1); save(); showTitle(); } };
 }
 function showSummary() {
   const s = G.stats;
@@ -919,7 +920,9 @@ function showShop(back) {
   const lockedOf = it => (it.need && !has(it.need)) || (it.needAll && list.some(o => o.k !== it.k && o.k !== 'unlock2' && !has(o.k)));
   const rows = list.map(it => { const own = has(it.k), locked = lockedOf(it), can = G.coins >= it.price && !locked;
     const btn = own ? '<button class="ghost" disabled>有了</button>' : locked ? `<button class="ghost" disabled>${it.needAll ? '先买齐别的' : it.needText || '先换' + it.needName}</button>` : `<button data-k="${it.k}" ${can ? '' : 'disabled'}>${it.price}</button>`;
-    return `<li><div class="t"><div class="n">${it.name}</div><div class="d">${it.desc}</div></div>${btn}</li>`; }).join('');
+    // 买了猫以后，那一行下面排一排小猫头选花色
+    const coats = it.k === 'cat' && own && !isS2() ? `<div class="coats">${COAT_KEYS.map(k => `<button data-coat="${k}" class="${G.catCoat === k ? 'on' : ''}" title="${CAT_COATS[k].name}" aria-label="${CAT_COATS[k].name}"></button>`).join('')}</div>` : '';
+    return `<li${coats ? ' class="wrap"' : ''}><div class="t"><div class="n">${it.name}</div><div class="d">${it.desc}</div></div>${btn}${coats}</li>`; }).join('');
   showPanel(`<h2>小店 · ${SHOP_NAME[G.shop]}</h2><p class="purse">口袋里 ${G.coins}</p><ul class="shop">${rows}</ul>
     <div class="btns"><button class="ghost" id="back">回去</button><button id="next">开摊</button></div>`);
   card.querySelectorAll('button[data-k]').forEach(b => b.onclick = () => {
@@ -928,6 +931,11 @@ function showShop(back) {
     G.coins -= it.price;
     if (it.k === 'unlock2') G.unlocked2 = true; else G.owned[it.k] = true;
     save(); showShop(back);
+  });
+  // 选花色：点了当场换、存档，不重画面板（免得滚动位置跳回顶上）
+  card.querySelectorAll('button[data-coat]').forEach(b => {
+    const im = staffCatHead(b.dataset.coat); im.className = 'head'; b.appendChild(im);
+    b.onclick = () => { G.catCoat = b.dataset.coat; save(); card.querySelectorAll('button[data-coat]').forEach(o => o.classList.toggle('on', o === b)); };
   });
   card.querySelector('#back').onclick = () => back();
   card.querySelector('#next').onclick = startDay;

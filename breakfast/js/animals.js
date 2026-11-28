@@ -87,13 +87,37 @@ function shade(hex, k) {
   return `rgb(${f(r)},${f(g)},${f(b)})`;
 }
 
-// 店里的猫猫员工：和客人猫同一套画法（同样的头、耳朵、自动描边），深灰毛，系橘色围裙，露出两只脚，站在台面这一侧
+// 店里的猫猫员工：和客人猫同一套画法（同样的头、耳朵、自动描边），系橘色围裙，露出两只脚，站在台面这一侧
 // pose：idle 站着 / reachL reachR 朝左上、右上伸一只爪 / shrug 盘子满了，两手一摊
+// coat：花色，只换配色和几格花纹，格子、围裙、脚、姿势都一样
 export const STAFF = { w: 16, h: 21 };
-const STAFF_COL = { b: '#78707b', l: '#f1e9dd', p: '#ee9d92', a: '#e3863e', s: '#b5622c', o: OUTLINE };
+const APRON = { a: '#e3863e', s: '#b5622c' };
+// b 毛、l 嘴边和爪尖、p 耳朵里和鼻子、m n 两种花纹色、o 描边、eye 眼睛
+export const CAT_COATS = {
+  gray:   { name: '深灰', b: '#78707b', l: '#f1e9dd', p: '#ee9d92' },
+  orange: { name: '橘', b: '#ecb57c', l: '#fbf0de', p: '#ee9d92', m: '#d98a4a' },
+  black:  { name: '黑', b: '#47414b', l: '#6b6470', p: '#d98c86', o: '#1b1619', eye: '#e8c45a' },
+  white:  { name: '白', b: '#fbf7f1', l: '#ffffff', p: '#f2a39b', o: '#5a4c4c' },
+  tabby:  { name: '狸花', b: '#9d8d7b', l: '#efe5d6', p: '#e99a8f', m: '#54473f' },
+  calico: { name: '三花', b: '#fbf7f1', l: '#ffffff', p: '#f2a39b', o: '#5a4c4c', m: '#e39a55', n: '#3d3437' },
+  cow:    { name: '奶牛', b: '#fbf7f1', l: '#ffffff', p: '#f2a39b', o: '#5a4c4c', n: '#3d3437' },
+};
+export const COAT_KEYS = Object.keys(CAT_COATS);
+// 花纹：每一项 [x, y, 宽, 高, 色]，只盖在毛（b）上，不碰眼睛、鼻子、围裙；眼睛那两格（5,6-7 / 10,6-7）永远空着
+const COAT_MARKS = {
+  orange: [[6, 4, 1, 1, 'm'], [9, 4, 1, 1, 'm'], [7, 4, 2, 1, 'm']],                                   // 额头一道浅一点的橘纹
+  tabby: [[6, 4, 1, 2, 'm'], [9, 4, 1, 2, 'm'], [7, 4, 2, 1, 'm'], [3, 7, 1, 1, 'm'], [12, 7, 1, 1, 'm'],
+    [5, 12, 1, 1, 'm'], [10, 13, 1, 1, 'm'], [4, 13, 1, 1, 'm'], [11, 13, 1, 1, 'm']],                    // 额头的 M、两腮各一道、肩和胳膊各一道
+  calico: [[4, 2, 1, 2, 'm'], [5, 3, 1, 1, 'm'], [4, 4, 2, 1, 'm'], [3, 5, 2, 1, 'm'], [3, 6, 1, 1, 'm'],
+    [11, 2, 1, 1, 'n'], [10, 3, 1, 1, 'n'], [10, 4, 2, 1, 'n'], [11, 5, 2, 1, 'n'],
+    [10, 12, 1, 2, 'm'], [9, 18, 2, 1, 'n']],                                                             // 左耳一块橘、右耳一块黑、身侧一点橘、一只黑脚
+  cow: [[4, 2, 1, 2, 'n'], [5, 3, 1, 1, 'n'], [4, 4, 2, 1, 'n'], [3, 5, 2, 1, 'n'], [3, 6, 1, 1, 'n'],
+    [11, 5, 2, 1, 'n'], [12, 6, 1, 1, 'n'], [10, 12, 1, 2, 'n'], [5, 18, 2, 1, 'n']],               // 左耳连额角一块黑、右边头侧一小块（离眼睛隔一格）、身侧一块、一只黑脚
+};
 const staffCache = new Map();
-export function staffCatSprite(pose = 'idle', blink = false) {
-  const key = pose + (blink ? 1 : 0);
+export function staffCatSprite(pose = 'idle', blink = false, coat = 'gray') {
+  const C = CAT_COATS[coat] || CAT_COATS.gray;
+  const key = pose + (blink ? 1 : 0) + coat;
   if (staffCache.has(key)) return staffCache.get(key);
   const SW = STAFF.w, SH = STAFF.h, g = Array.from({ length: SH }, () => Array(SW).fill('.'));
   const f = (x, y, w, h, ch) => { for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) if (i >= 0 && i < SW && j >= 0 && j < SH) g[j][i] = ch; };
@@ -116,14 +140,23 @@ export function staffCatSprite(pose = 'idle', blink = false) {
   else if (pose === 'reachR') { armDown(4); armUp(1); }
   else if (pose === 'shrug') { armOut(-1); armOut(1); }
   else { armDown(4); armDown(11); }
+  // 花纹：只盖在毛上（胳膊换姿势挪走了的那几格就自然不画）
+  for (const [x, y, w, h, ch] of COAT_MARKS[coat] || []) for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) if (g[j] && g[j][i] === 'b') g[j][i] = ch;
   const filled = (i, j) => i >= 0 && i < SW && j >= 0 && j < SH && g[j][i] !== '.' && g[j][i] !== 'o';
   for (let j = 0; j < SH; j++) for (let i = 0; i < SW; i++) if (g[j][i] === '.' && (filled(i - 1, j) || filled(i + 1, j) || filled(i, j - 1) || filled(i, j + 1))) g[j][i] = 'o';
+  const col = Object.assign({ o: OUTLINE }, APRON, C);
   const cv = document.createElement('canvas'); cv.width = SW; cv.height = SH;
   const c = cv.getContext('2d');
-  for (let j = 0; j < SH; j++) for (let i = 0; i < SW; i++) { const ch = g[j][i]; if (ch === '.') continue; c.fillStyle = STAFF_COL[ch]; c.fillRect(i, j, 1, 1); }
-  const px = (x, y, w = 1, h = 1) => { c.fillStyle = EYE; c.fillRect(x, y, w, h); };
+  for (let j = 0; j < SH; j++) for (let i = 0; i < SW; i++) { const ch = g[j][i]; if (ch === '.') continue; c.fillStyle = col[ch]; c.fillRect(i, j, 1, 1); }
+  const px = (x, y, w = 1, h = 1) => { c.fillStyle = C.eye || EYE; c.fillRect(x, y, w, h); };
   // 眼睛：平时两格高的竖眼；眨眼、摊手时闭成一条线
   for (const x of [5, 10]) { if (pose === 'shrug') px(x - (x < 8 ? 1 : 0), 7, 2, 1); else if (blink) px(x, 7); else px(x, 6, 1, 2); }
   staffCache.set(key, cv);
+  return cv;
+}
+// 面板里选花色用的小猫头：站姿那张的头（第 1 到 11 行、第 2 到 13 列，带描边）
+export function staffCatHead(coat) {
+  const src = staffCatSprite('idle', false, coat), cv = document.createElement('canvas'); cv.width = 12; cv.height = 11;
+  cv.getContext('2d').drawImage(src, 2, 1, 12, 11, 0, 0, 12, 11);
   return cv;
 }
