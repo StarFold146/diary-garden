@@ -4,6 +4,7 @@ import { PanGL, newEgg, labelOf, drawEggIcon, sstep } from './egg.js';
 import { rr, drawCrab, drawSmoke } from './art.js';
 import { animalSprite, KINDS, ANIMAL, staffCatSprite, staffCatHead, STAFF, CAT_COATS, COAT_KEYS, catRollSprite, ROLL } from './animals.js';
 import { createShop2, SHOP2_NAME, SHOP2_LIST } from './shop2.js';
+import { createWatch } from './watch.js';
 
 /* ---------- 可调的数（规则和第一版一样） ---------- */
 const DAY_LEN = 150, COOK_SPEED = 1.6, SIDE_OK = 6.5, SIDE_BURN = 20;
@@ -45,6 +46,9 @@ const panSize = () => has('panL') ? 'l' : has('panM') ? 'm' : 's';
 
 /* ---------- 读图 ---------- */
 const qs = new URLSearchParams(location.search);
+// 看店模式：?watch=1，或者 ?test=all&mischief=1。只在西式店；全升级、三只猫、不读不写存档，猫把活全干了，人只看
+const WATCH = qs.get('shop') !== '2' && (qs.get('watch') === '1' || (qs.get('test') === 'all' && qs.get('mischief') === '1'));
+const SPEED = WATCH ? Math.max(.25, Math.min(4, +qs.get('speed') || 1)) : 1;
 // 两家店各一套拍好的图；当前开哪家，SP/AN/IMG 就指向哪家的
 let SP = null, AN = null, IMG = {};
 const SETS = {};
@@ -62,7 +66,7 @@ const SHOP_NAME = { 1: '西式早餐店', 2: SHOP2_NAME };
 const UNLOCK2_PRICE = 400;
 function load() {
   let s = null;
-  try { if (qs.get('reset') === '1') localStorage.removeItem(SAVE_KEY); s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } catch (e) { s = null; }
+  try { if (!WATCH) { if (qs.get('reset') === '1') localStorage.removeItem(SAVE_KEY); s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null'); } } catch (e) { s = null; }
   if (!s || typeof s !== 'object') s = {};
   const shopData = d => ({ day: (d && d.day | 0) || 1, owned: d && d.owned && typeof d.owned === 'object' ? d.owned : {} });
   const s1 = s.s1 ? shopData(s.s1) : shopData(s), s2 = shopData(s.s2);
@@ -78,7 +82,7 @@ function fixCoats(first, arr) {
   return out;
 }
 function save() {
-  if (qs.get('test') === 'all') return;   // 试玩不动真存档
+  if (qs.get('test') === 'all' || WATCH) return;   // 试玩、看店不动真存档
   const cur = G.shop === 2 ? G.s2 : G.s1; cur.day = G.day; cur.owned = G.owned;
   try { localStorage.setItem(SAVE_KEY, JSON.stringify({ coins: G.coins, unlocked2: G.unlocked2, shop: G.shop, s1: G.s1, s2: G.s2, catCoat: G.catCoats[0], catCoats: G.catCoats })); } catch (e) {}
 }
@@ -102,10 +106,13 @@ if (qs.get('shop') === '2') { G.unlocked2 = true; G.shop = 2; G.day = G.s2.day; 
 if (qs.get('day')) G.day = Math.max(1, +qs.get('day') | 0);
 // ?test=all：试玩用，把第一家店的升级全开（猫猫、自动化都在），不写存档，关掉页面就当没来过
 // 带上 ?shop=2 就是第二家的升级全开（试中式店的自动化）
-const TEST_ALL = qs.get('test') === 'all';
+const TEST_ALL = qs.get('test') === 'all' || WATCH;
 if (TEST_ALL && qs.get('shop') === '2') { G.owned = Object.fromEntries(SHOP2_LIST.map(u => [u.k, true])); G.s2 = { day: G.day, owned: G.owned }; }
 else if (TEST_ALL) { G.shop = 1; G.owned = Object.fromEntries(SHOP.map(u => [u.k, true])); G.s1 = { day: G.day, owned: G.owned }; }
 const has = k => !!G.owned[k];
+// 看店：&coat=tabby,black,cow 指定三只猫的花色（可以只给一两种，不够的按默认顺序补）
+if (WATCH && qs.get('coat')) { const want = qs.get('coat').split(',').map(x => x.trim()).filter(x => COAT_KEYS.includes(x)).slice(0, 3);
+  if (want.length) { const rest = fixCoats(want[0]).filter(x => !want.includes(x)); G.catCoats = want.concat(rest).slice(0, 3); } }
 // 保温盘：买了「加两个盘子」是四只（换一张四只盘的图和四个落点），不然还是原来那两只
 const warmN = () => has('warm2') ? 4 : 2;
 const warmA = () => has('warm2') && AN.warm4 ? AN.warm4 : AN.warm;
@@ -248,6 +255,7 @@ function fx(x, y, text, col = C.ink, life = 1.3) { const hw = Math.max(44, text.
 
 /* ---------- 一天 ---------- */
 function startDay() {
+  if (WATCHER) WATCHER.reset();
   G.t = 0; G.closing = false; G.endT = 0; G.customers = []; G.spawnT = 1.2; G.fx = []; clearPointers();
   G.pans[0].slots = SLOTS1_BY[panSize()].map(() => null); G.pans[1].slots = [null, null];
   G.pans.forEach(p => { p.toss = 0; }); G.warm = Array(warmN()).fill(null); G.autoArm = [0, 0];
@@ -259,20 +267,20 @@ function startDay() {
   if (S2) S2.reset();
   G.screen = 'play'; hidePanel();
 }
-function endDay() { clearPointers(); G.screen = 'summary'; G.day += 1; save(); showSummary(); }
+function endDay() { clearPointers(); G.screen = 'summary'; G.day += 1; save(); if (WATCHER) return WATCHER.dayEnded(); showSummary(); }
 const spawnGap = () => isS2() ? S2.spawnGap() : G.day <= 1 ? (panSize() === 's' ? 9.5 : 8.5) : G.day === 2 ? 7 : Math.max(4.6, 7 - .4 * (G.day - 2));
 
 function update(dt) {
   G.clock += dt;
   for (const f of G.fx) f.t += dt;
   G.fx = G.fx.filter(f => f.t < f.life);
-  if (G.screen !== 'play') { if (G.drags.size) clearPointers(); return; }
+  if (G.screen !== 'play') { if (G.drags.size) clearPointers(); if (WATCHER) WATCHER.idle(dt); return; }
   G.t += dt;
   if (!G.closing && G.t >= G.dayLen) { G.closing = true; fx(W / 2, 90, '收摊了，做完这几单', C.mute); }
   if (!G.closing) { G.spawnT -= dt; if (G.spawnT <= 0) G.spawnT = spawn() ? spawnGap() * (.75 + rnd() * .5) : 1; }
   if (G.closing && !G.customers.length) { G.endT += dt; if (G.endT > 1.2) endDay(); }
   if (isS2()) S2.update(dt);
-  else { autoFlip(dt); catStep(dt); rollStep(dt); }
+  else { autoFlip(dt); if (WATCHER) WATCHER.step(dt); else catStep(dt); rollStep(dt); }
   if (!isS2()) G.pans.forEach((p, pi) => {
     if (!panOn(pi)) return;
     p.toss = Math.max(0, p.toss - dt);
@@ -385,9 +393,10 @@ function draw() {
   // 后排（炉子、锅、锅边浅盘）连同锅里的东西先画，再画前面的台子
   if (isS2()) { S2.drawStatic(c, 'back'); S2.drawDynamic(c, 'back'); S2.drawStatic(c, 'front'); S2.drawDynamic(c, 'front'); }
   else { drawStatic(c, 0, BACK_N); drawDynamic(c, 'back');
-    drawStatic(c, BACK_N); drawCat(c); drawDynamic(c, 'front'); drawCatFood(c); drawRoll(c); }
+    drawStatic(c, BACK_N); drawCat(c); drawDynamic(c, 'front'); drawCatFood(c); if (WATCHER) WATCHER.draw(c); drawRoll(c); }
   drawCards(c);
-  if (G.screen === 'play' || G.screen === 'title') drawHud(c);
+  if (G.screen === 'play' || G.screen === 'title' || (WATCHER && G.screen === 'summary')) drawHud(c);
+  if (WATCHER) WATCHER.drawNote(c, (SAFE_T - OY) / S + 22);
   drawFx(c);
   for (const d of movedDrags()) drawHeld(c, d);
   if (HIT_DEBUG) drawHits(c, hitRegions());
@@ -510,9 +519,11 @@ function drawCat(c) {
   const full = G.warm.slice(0, warmN()).every(Boolean);
   for (const k of G.cats) {
     if (G.roll && G.roll.k === k) continue;   // 跑去寿司板上了，画在 drawRoll 里
+    if (k.arrive) { const [ax, af] = WATCHER.arrivePos(k); drawStaffCat(c, k.coat, ax, af); continue; }   // 看店：补来的猫还在跳回站位的路上
     const j = k.job;
     let pose = 'idle', dx = 0, dy = 0;
-    if (j && j.t < CAT_REACH) { pose = j.dir === 'L' ? 'reachL' : 'reachR'; dy = -2; dx = j.dir === 'L' ? -1 : 1; }
+    if (j && j.w) ({ pose, dx, dy } = WATCHER.pose(k));
+    else if (j && j.t < CAT_REACH) { pose = j.dir === 'L' ? 'reachL' : 'reachR'; dy = -2; dx = j.dir === 'L' ? -1 : 1; }
     else if (j && j.t < CAT_REACH + CAT_FLY) { pose = 'reachR'; dy = -1; dx = 1; }
     else if (!j && full) pose = 'shrug';
     const blink = !j && k.t % 3.4 > 3.25;
@@ -524,7 +535,7 @@ function drawCat(c) {
 function drawCatFood(c) {
   if (!has('cat')) return;
   for (const k of G.cats) {
-    const j = k.job; if (!j || j.landed) continue;
+    const j = k.job; if (!j || j.landed || j.w) continue;
     const a = warmA()[j.plate], [x0, y0, s0] = j.from, s1 = a.sx / AN.panRef.sx, lift = 5;
     // ground：不算弧线时它在台面上的位置，影子落在这儿
     let x = x0, ground = y0, y = y0 - lift * sstep(0, CAT_REACH, j.t), s = s0;
@@ -548,6 +559,7 @@ function planMischief() {
   G.mis = null;
   if (isS2() || !G.cats.length) return;
   if (MIS_FORCE) G.mis = { at: 1.5 };
+  else if (WATCH) G.mis = { at: G.dayLen * (.25 + .4 * rnd()) };   // 看店：每天来一回，在一天的 25%–65% 之间
   else if (!qs.has('test') && rnd() < MIS_CHANCE) G.mis = { at: G.dayLen * (.2 + .5 * rnd()) };
 }
 // 板子被猫占着（跳过去的路上也算），饭和料都放不上去
@@ -557,7 +569,7 @@ function rollStep(dt) {
   if (m && !G.roll) {
     if (G.closing) G.mis = null;
     // 板上正在做寿司就等它做完；手上端着东西的猫不走，挑一只闲着的
-    else if (G.t >= m.at && !G.sushi) { const idle = G.cats.filter(k => !k.job);
+    else if (G.t >= m.at && !G.sushi) { const idle = G.cats.filter(k => !k.job && !k.arrive);
       if (idle.length) { G.mis = null; G.roll = { k: pick(idle), ph: 'hop', t: 0, taps: 0, wig: 0, left: ROLL_TIME }; } }
   }
   const r = G.roll; if (!r) return;
@@ -871,6 +883,7 @@ function clearPointers() {
 }
 cv.addEventListener('pointerdown', ev => {
   ev.preventDefault();
+  if (WATCHER) return;   // 看店：手指点哪儿都不算，免得录屏误触
   if (G.screen !== 'play' || ptrs.has(ev.pointerId) || ptrs.size >= 2) return;
   const [x, y] = toLogical(ev);
   ptrs.set(ev.pointerId, { x0: x, y0: y }); CUR = ev.pointerId;
@@ -1113,7 +1126,7 @@ function showShop(back) {
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
-  if (!document.hidden && SP) update(dt);
+  if (!document.hidden && SP) update(dt * SPEED);
   draw();
   requestAnimationFrame(frame);
 }
@@ -1122,9 +1135,23 @@ addEventListener('resize', resize);
 resize();
 requestAnimationFrame(frame);
 S2 = createShop2({ G, fx, C, W, startDrag: d => startDrag(d), dragged: (t, p) => dragged(t, p), movedDrags: () => movedDrags(), allDrags: () => [...G.drags.values()], overTrash: (x, y) => overTrash(x, y), solidR: (id, p) => solidR(id, p), sq44: id => sq44(id), TGT, spRot: (c, id, a, dy) => spRot(c, id, a, dy), spGlow: (c, id, g, a) => spGlow(c, id, g, a), SP: () => SP, AN: () => AN, sp: (c, id) => sp(c, id), part, drawParts, drawFit, label, rr, drawSmoke, inRect, padR, pick, rint, shuffle });
+// 看店：调度器借的都是手指用的那套函数；finger(pid, fn) 把「当前手指」换成某只猫再去按
+const WATCHER = WATCH ? createWatch({ G, has, fx, C, W, sstep, rnd, pick, SP: () => SP, AN: () => AN, CAT_POSTS, COAT_KEYS, SPOTS, startDay, label,
+  down, up, finger: (pid, fn) => { const o = CUR; CUR = pid; try { fn(); } finally { CUR = o; } return G.drags.get(pid); },
+  release: pid => { const d = G.drags.get(pid); if (d && d.item) d.item.held = false; G.drags.delete(pid); },
+  isDragged: (type, i) => [...G.drags.values()].some(d => d.src.type === type && (i == null || d.src.i === i)),
+  sneakAt: c => [Math.max(40, Math.min(W - 40, c.x + CL.dx)), AN.backEdgeY - 10], boardCat,
+  panOn, warmN, warmA, itemXY, slotA, panA, statusOf, solidR, tapRect, iceRect, burgerRect, trashBody, bboxOf, part, drawParts, iceParts, burgerParts, sushiId }) : null;
+if (WATCH) {
+  // 角上一个小标：点了回到普通的 ?test=all 试玩
+  const u = new URLSearchParams(location.search); ['watch', 'mischief', 'speed', 'coat'].forEach(k => u.delete(k)); u.set('test', 'all');
+  const a = document.createElement('a'); a.id = 'watchTag'; a.textContent = '看店中 · 点这里自己玩'; a.href = location.pathname + '?' + u.toString();
+  a.style.cssText = 'position:fixed;right:8px;bottom:calc(env(safe-area-inset-bottom) + 6px);z-index:5;font:11px -apple-system,"PingFang SC","Noto Sans CJK SC",sans-serif;color:rgba(75,66,72,.7);background:rgba(251,248,243,.6);padding:3px 8px;border-radius:10px;text-decoration:none';
+  document.body.appendChild(a);
+}
 loadSprites().then(() => {
-  showTitle();
+  if (WATCHER) startDay(); else showTitle();
   // 本机测试用的口子：只有带 ?test=1 才挂
   if (qs.get('test') === '1') window.__stall = { G, spawn, startDay, endDay, addToPan, tick: sec => { for (let i = 0; i < sec * 30; i++) update(1 / 30); },
-    toScreen: (x, y) => [OX + x * S, OY + y * S], SP: () => SP, AN: () => AN, itemXY, S2: () => S2.state(), S2mod: () => S2, hits: () => hitRegions().map(h => { const o = Object.assign({}, h); delete o.act; return o; }), drags: () => G.drags.size, ptrIds: () => [...ptrs.keys()], S: () => S, switchShop, showShop: () => showShop(showTitle), panMode: () => panGL(AN.pan1By.l.es).mode };
+    toScreen: (x, y) => [OX + x * S, OY + y * S], SP: () => SP, AN: () => AN, itemXY, S2: () => S2.state(), S2mod: () => S2, hits: () => hitRegions().map(h => { const o = Object.assign({}, h); delete o.act; return o; }), drags: () => G.drags.size, ptrIds: () => [...ptrs.keys()], S: () => S, switchShop, showShop: () => showShop(showTitle), panMode: () => panGL(AN.pan1By.l.es).mode, watch: () => WATCHER && WATCHER.state() };
 });
