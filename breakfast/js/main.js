@@ -4,7 +4,7 @@ import { PanGL, newEgg, labelOf, drawEggIcon, sstep } from './egg.js';
 import { rr, drawCrab, drawSmoke } from './art.js';
 import { animalSprite, KINDS, ANIMAL, staffCatSprite, staffCatHead, STAFF, CAT_COATS, COAT_KEYS, catRollSprite, ROLL } from './animals.js';
 import { createShop2, SHOP2_NAME, SHOP2_LIST } from './shop2.js';
-import { createWatch } from './watch.js';
+import { createWatch } from './watch.js?v=17';
 
 /* ---------- 可调的数（规则和第一版一样） ---------- */
 const DAY_LEN = 150, COOK_SPEED = 1.6, SIDE_OK = 6.5, SIDE_BURN = 20;
@@ -883,7 +883,8 @@ function clearPointers() {
 }
 cv.addEventListener('pointerdown', ev => {
   ev.preventDefault();
-  if (WATCHER) return;   // 看店：手指点哪儿都不算，免得录屏误触
+  // 看店：别的地方点了都不算（免得录屏误触），只留救猫：卷在寿司板上时点板子（给宽一点）算连点一下，几根手指各算各的
+  if (WATCHER) { if (G.screen === 'play' && G.roll && (G.roll.ph === 'wrap' || G.roll.ph === 'rolled')) { const [x, y] = toLogical(ev); if (inRect(x, y, padR(SP.sushiBoard, 12))) rollTap(); } return; }
   if (G.screen !== 'play' || ptrs.has(ev.pointerId) || ptrs.size >= 2) return;
   const [x, y] = toLogical(ev);
   ptrs.set(ev.pointerId, { x0: x, y0: y }); CUR = ev.pointerId;
