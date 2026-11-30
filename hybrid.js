@@ -91,13 +91,25 @@ Object.assign(SPECIES, {
 });
 Object.assign(SPECIES, {
   weiwei: { ...base('weiwei', String.fromCharCode(21807, 21807, 33457), '#f6a3c0', { n: 6, dbl: 1, shape: 3, notch: 1, cup: 2, ruffle: 2, form: 4, size: 3, height: 3 }), rare: true, gift: true, grad: ['#ea6b97', '#fde3ec'] },
-  lanlan: { ...base('lanlan', String.fromCharCode(23706, 23706, 33457), '#8cc4ec', { n: 6, shape: 0, notch: 0, cup: 1, ruffle: 0, form: 8, size: 2, height: 4 }), rare: true, gift: true, grad: ['#6fb6e8', '#eef7fc'] },
+  lanlan: { ...base('lanlan', String.fromCharCode(23706, 23706, 33457), '#8cc4ec', { n: 6, shape: 0, notch: 0, cup: 1, ruffle: 0, form: 8, size: 2, height: 4 }), rare: true, gift: true, retired: true, grad: ['#6fb6e8', '#eef7fc'] },
   /* 蓝紫饱和度有点高，「是很温柔的颜色」。两色都褪成雾：紫换雾薰衣草紫，蓝换粉蓝，还是一紫一蓝两样 */
   yingyan: { ...base('yingyan', String.fromCharCode(24212, 23476, 38083), '#a9a9d1', { n: 5, shape: 2, notch: 0, cup: 2, ruffle: 0, form: 2, size: 3, height: 4 }), rare: true, gift: true, grad: ['#9675b8', '#a7c8e2', '#e1e9f4'], look: 'campanula' },
   yinglan: { ...base('yinglan', String.fromCharCode(24212, 23476, 20848), '#a6b5d9', { n: 5, shape: 3, notch: 0, cup: 1, ruffle: 0, form: 2, size: 3, height: 4 }), rare: true, gift: true, grad: ['#a4b5da', '#cfd8ed'], lip: '#997cb6', look: 'orchid' }, 
   yinghui: { ...base('yinghui', String.fromCharCode(24212, 23476, 34137), '#aab3d8', { n: 5, shape: 1, notch: 0, cup: 1, ruffle: 0, form: 2, size: 2, height: 4 }), rare: true, gift: true, grad: ['#9a84bf', '#a9c3e0', '#e2e9f4'], lip: '#a48ac2', look: 'cymbidium' },
 });
-export const gifts = () => Object.values(SPECIES).filter((s) => s.gift);
+/* 风屿花：「侧脸浅杯」，五片宽圆薄瓣兜成浅杯、梢外翻，侧着脸低一点头；一枝一朵带一两个合着的小苞。瓣根雾青、中段淡青、梢暖白，瓣缘透一点光。
+   茎细但立得直，叶少而细长；借风花的 sway 轻轻摆。骨架用风花（form 7），look 换风屿花自己的画法，不进 FORMS */
+export const FENGYU_ZH = String.fromCharCode(39118, 23679, 33457);
+export const FENGYU_V = {
+  C: { zh: String.fromCharCode(20391, 33080, 27973, 26479), grad: ['#8bbaba', '#cfe5e0', '#fff9ee'] },   /* [瓣根雾青, 中段淡青, 梢暖白] */
+};
+const FENGYU_PICK = 'C';
+Object.assign(SPECIES, {
+  fengyu: { ...base('fengyu', FENGYU_ZH, '#e3eeea', { n: 5, shape: 3, notch: 0, cup: 1, ruffle: 1, form: 7, size: 1, height: 3 }), rare: true, gift: true, grad: FENGYU_V[FENGYU_PICK].grad, look: 'fengyu' },
+});
+/* 撤下的花（retired）：新的拿不到，已经种下、插进花瓶的照旧画 */
+export const isRetired = (id) => !!(SPECIES[id] && SPECIES[id].retired);
+export const gifts = () => Object.values(SPECIES).filter((s) => s.gift && !s.retired);
 export const lookOf = (f) => { const s = f && f.species && SPECIES[f.species]; return s && s.look ? s.look : null; };
 /* 能不能当爸妈：送人的花不参与杂交 */
 export const canBreed = (id) => { const s = speciesById(id); return !!s && !s.gift; };

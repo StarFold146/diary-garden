@@ -98,11 +98,11 @@ const skin = (c, o = {}) => mat(c, { side: THREE.DoubleSide, vertexColors: true,
 
 // ---------- 花瓣：u 沿瓣长 0 根→1 梢，v 横向 -1..1 ----------
 const petalCache = new Map();
-function petalGeo({ L = .16, Wd = .12, cup = 1, reflex = 1, ruffle = 1, notch: notch0 = null, tipPt = 0, waist = .6, seed = 0, key = '' }) {
-  const k = key + ':' + seed + ':' + L + ':' + Wd + ':' + cup + ':' + reflex + ':' + ruffle + ':' + notch0 + ':' + tipPt + ':' + waist; if (petalCache.has(k)) return petalCache.get(k);
-  const r = rng(seed + 11), ph1 = r() * 6.28, ph2 = r() * 6.28, nr = .06 + r() * .04, notch = notch0 == null ? nr : notch0, crease = .7 + r() * .5, skew = (r() - .5) * .1, foldMid = r() * .06;
+function petalGeo({ L = .16, Wd = .12, cup = 1, reflex = 1, ruffle = 1, notch: notch0 = null, tipPt = 0, waist = .6, seed = 0, key = '', NU = 20, NV = 10, fold = 1 }) {   /* NU/NV 网格密度，fold 两侧折痕的深浅倍数，默认照旧；风屿花近看要顺，网格密一点、折痕浅一点 */
+  const k = key + ':' + seed + ':' + L + ':' + Wd + ':' + cup + ':' + reflex + ':' + ruffle + ':' + notch0 + ':' + tipPt + ':' + waist + ':' + NU + 'x' + NV + ':' + fold; if (petalCache.has(k)) return petalCache.get(k);
+  const r = rng(seed + 11), ph1 = r() * 6.28, ph2 = r() * 6.28, nr = .06 + r() * .04, notch = notch0 == null ? nr : notch0, crease = (.7 + r() * .5) * fold, skew = (r() - .5) * .1, foldMid = r() * .06;
   const width = (u) => Wd * .5 * (.1 + .9 * Math.pow(Math.sin(Math.min(1, u / waist) * Math.PI / 2), 1.1)) * (1 - tipPt * Math.pow(Math.max(0, u - waist) / (1 - waist), 2.2) * .85);   /* 收尖集中在最后一截，梢头是圆的不是针 */
-  const g = surf(20, 10, (u0, v) => {
+  const g = surf(NU, NV, (u0, v) => {
     const uend = .8 + .2 * Math.sqrt(Math.max(0, 1 - Math.pow(Math.abs(v), 2.2))) - notch * Math.exp(-Math.pow(v / .14, 2)), u = u0 * uend, w = width(u);
     const x = v * w + skew * u * u * L, y = u * L;
     let z = cup * .45 * w * v * v * (1 - .4 * u);
@@ -544,6 +544,84 @@ function lilyBud(c0, c1, s) {
   return g;
 }
 
+/* 绕轴转一圈的网格：fn(u, φ) 给 [x, y, z, 里面的 r g b, 外面的 r g b]。φ 首尾接上不留缝，里外两张皮共用一份位置（风屿花的小苞用） */
+function revGeo(NU, NV, fn) {
+  const pos = [], c1 = [], c2 = [], idx = [];
+  for (let i = 0; i <= NU; i++) for (let j = 0; j < NV; j++) { const o = fn(i / NU, j / NV * Math.PI * 2); pos.push(o[0], o[1], o[2]); c1.push(o[3], o[4], o[5]); c2.push(o[6], o[7], o[8]); }
+  for (let i = 0; i < NU; i++) for (let j = 0; j < NV; j++) { const a = i * NV + j, b = a + NV, a1 = i * NV + (j + 1) % NV, b1 = a1 + NV; idx.push(a, b, a1, b, b1, a1); }
+  const P = new THREE.Float32BufferAttribute(pos, 3), mk = (c) => { const g = new THREE.BufferGeometry(); g.setAttribute('position', P); g.setAttribute('color', new THREE.Float32BufferAttribute(c, 3)); g.setIndex(idx); return g; };
+  const gi = mk(c1), go = mk(c2); gi.computeVertexNormals(); go.setAttribute('normal', gi.getAttribute('normal'));
+  return { inner: gi, outer: go };   /* 正面朝外：outer 用 FrontSide，inner 用 BackSide */
+}
+const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+/* 风屿花（送人的花，侧脸浅杯）：瓣不透明（半透明的瓣会透出后面瓣的碎影），「薄、边缘透一点光」用顶点色做：
+   瓣根雾青，中段还带着青（全景里也认得出雾青到暖白），梢暖白；瓣缘和梢那一窄条再提亮一点，像薄处透着光；根上几道很淡的脉。
+   瓣网格比别的花密（瓣缘近看是顺的弧），不收别的瓣投来的影子（影子图太粗，落在瓣里是一块块带角的灰） */
+const fyCache = new Map();
+function fyPaint(geo, G) {
+  const k = geo.uuid + G.join(''); if (fyCache.has(k)) return fyCache.get(k);
+  const g = geo.clone(), uv = g.getAttribute('uv'), col = g.getAttribute('color'), A = new THREE.Color(G[0]), B = new THREE.Color(G[1]), Cc = new THREE.Color(G[2]), c = new THREE.Color(), W = new THREE.Color('#fffdf6');
+  for (let i = 0; i < col.count; i++) {
+    const u = uv.getX(i), v = uv.getY(i) * 2 - 1;
+    if (u < .62) c.copy(A).lerp(B, sstep(.04, .62, u)); else c.copy(B).lerp(Cc, sstep(.62, 1, u));
+    const vein = Math.pow(1 - u, 1.4) * Math.pow(Math.abs(Math.cos(v * Math.PI * 3.5)), 14) * .25; c.lerp(A, vein);
+    const rim = Math.max(sstep(.8, 1, Math.abs(v)) * (.3 + .7 * u), sstep(.86, 1, u));   /* 瓣缘、瓣梢那一窄条：薄，透光 */
+    c.lerp(W, rim * .55);
+    const sh = .95 + .05 * u; col.setXYZ(i, c.r * sh, c.g * sh, c.b * sh);
+  }
+  col.needsUpdate = true; fyCache.set(k, g); return g;
+}
+const fyMat = (G) => mat('#ffffff', { side: THREE.DoubleSide, vertexColors: true, emissive: G[2], emissiveIntensity: .2 });   /* 亮一点，卡通光那一级暗面不至于在杯里切出硬块 */
+/* 花心：小小一粒灰绿芯，十来根短花丝，药是奶油色，不出橙黄，不要盯着人的大脸盘 */
+const fyAnG = new THREE.SphereGeometry(.006, 10, 8); fyAnG.scale(1, .7, 1);
+function fyCenter(s, G, K = 12) {
+  const g = new THREE.Group();
+  const core = new THREE.Mesh(new THREE.SphereGeometry(.008 * s, 10, 8), mat(lerpHex(G[0], '#c9d6b8', .55))); core.scale.y = .8; core.position.y = .004 * s; core.userData.lineW = .0008; g.add(core);
+  for (let i = 0; i < K; i++) {
+    const a = i / K * Math.PI * 2 + (i % 2) * .2, lean = .4 + (i % 3) * .12, L = .022 * s, b0 = .006 * s;
+    const st = new THREE.Mesh(anStamG, mat('#f2efe2')); st.userData.noLine = true; st.position.set(Math.cos(a) * b0, .004 * s, Math.sin(a) * b0); st.rotation.set(Math.sin(a) * lean, 0, -Math.cos(a) * lean); st.scale.set(s * .8, L / .03, s * .8); g.add(st);
+    const an = new THREE.Mesh(fyAnG, mat('#eadcae')); an.userData.noLine = true; an.scale.setScalar(s * .5);
+    an.position.set(Math.cos(a) * (b0 + Math.sin(lean) * L), .004 * s + Math.cos(lean) * L, Math.sin(a) * (b0 + Math.sin(lean) * L)); g.add(an);
+  }
+  return g;
+}
+/* 花头：一圈五片宽圆瓣互相搭着，兜成浅杯，瓣梢往外翻一点（不加里圈，里圈一合就成了喇叭） */
+function fengyu(G, s, seed, n) {
+  const r = rng(seed), g = new THREE.Group(), o = { L: .095, Wd: .125, cup: 1.1, reflex: .95, ruffle: .3, notch: 0, waist: .6, NU: 36, NV: 30, fold: .4, key: 'fy' };
+  for (let i = 0; i < n; i++) {
+    const pv = new THREE.Group(); pv.rotation.y = i / n * Math.PI * 2 + (r() - .5) * .2;
+    const m = new THREE.Mesh(fyPaint(petalGeo({ ...o, seed: 460 + i }), G), fyMat(G)); m.userData.noLine = true; m.userData.noRecv = true;
+    m.rotation.x = -Math.PI / 2 + .62 + (r() - .5) * .14; m.scale.setScalar(s * (.93 + r() * .14)); pv.add(m); g.add(pv);
+  }
+  g.add(fyCenter(s * .9, G, 10));
+  return g;
+}
+/* 小苞：合着的一粒，略尖的水滴形，三片瓣裹着拧一点（瓣缝淡淡看得出）；根上雾青往梢过到暖白，底下一小圈绿萼托着 */
+const fyBudCache = new Map();
+function fyBudGeo(G) {
+  const k = G.join(''); if (fyBudCache.has(k)) return fyBudCache.get(k);
+  const A = new THREE.Color(G[0]), B = new THREE.Color(G[1]), Cc = new THREE.Color(G[2]), c = new THREE.Color(), H = .038, Rb = .0106;
+  const { outer } = revGeo(28, 36, (u, phi) => {
+    const tw = phi + u * .9, lobe = Math.pow(Math.abs(Math.cos(tw * 1.5)), .6);   /* 三片瓣，瓣缝处略凹 */
+    const rr = Rb * Math.pow(Math.sin(Math.PI * Math.pow(u, .66)), 1.05) * (.93 + .07 * lobe) * (1 - .15 * u);   /* 最宽处偏下，往梢收出一点尖 */
+    if (u < .3) c.copy(A).lerp(B, sstep(0, .3, u)); else c.copy(B).lerp(Cc, sstep(.3, .72, u));
+    c.multiplyScalar(.94 + .06 * lobe);
+    return [Math.cos(phi) * rr, u * H, Math.sin(phi) * rr, c.r, c.g, c.b, c.r, c.g, c.b];
+  });
+  fyBudCache.set(k, outer); return outer;
+}
+const fySepG = petalGeo({ L: .012, Wd: .008, cup: 1.2, reflex: 0, ruffle: 0, notch: 0, tipPt: .8, waist: .45, seed: 520, key: 'fys' });
+function fyBud(G, s, seed) {
+  const r = rng(seed), g = new THREE.Group();
+  const b = new THREE.Mesh(fyBudGeo(G), mat('#ffffff', { vertexColors: true, emissive: G[2], emissiveIntensity: .08 })); b.userData.lineW = .0008; b.userData.noRecv = true; b.position.y = .004; g.add(b);
+  const rc = new THREE.Mesh(new THREE.SphereGeometry(.0034, 12, 8), mat('#7d9a62')); rc.scale.y = .8; rc.userData.noLine = true; g.add(rc);   /* 花托 */
+  for (let i = 0; i < 5; i++) {   /* 绿萼：五片小尖萼贴着苞根往上托 */
+    const pv = new THREE.Group(); pv.rotation.y = i / 5 * Math.PI * 2 + r() * .3;
+    const m = new THREE.Mesh(fySepG, skin('#7d9a62')); m.userData.noLine = true; m.rotation.x = -Math.PI / 2 + .8 + (r() - .5) * .1; pv.add(m); g.add(pv);
+  }
+  g.scale.setScalar(s); return g;
+}
+
 // ---------- 花器：五种，车床转出来；mouth 口高、r 口里锚点半径、spread 张开度、h 器高、Lb 主枝基准长、depth 枝从口下多深起 ----------
 function lathe(pts, m, seg = 48) { const g = new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), seg); return new THREE.Mesh(g, m); }
 function weaveTex() {
@@ -619,7 +697,8 @@ function build(st) {
   st.seed = st.seed || (Math.random() * 1000 | 0); const r = rng(st.seed);
   const root = a.clone().add(new THREE.Vector3(0, -vase.depth - .05, 0));   // 从口下面起，像真插在水里
   const cym = !!P && Hy.lookOf(st.f) === 'cymbidium'; 
-  const curve = cym ? stemPath(root, a, d.clone().lerp(UP, .55).normalize(), len * .95, tilt * .3, r, .035) : P && P.form === 2 ? archPath(root, a, d, len, tilt, r) : stemPath(root, a, d, len, tilt, r, st.f.filler ? .04 : .075), tip = curve.getPointAt(1), tg = curve.getTangentAt(1);
+  const fy = !!P && Hy.lookOf(st.f) === 'fengyu';   /* 风屿花的茎细但立得直，只一点自然的弯 */
+  const curve = fy ? stemPath(root, a, d.clone().lerp(UP, .3).normalize(), len, tilt * .5, r, .05) : cym ? stemPath(root, a, d.clone().lerp(UP, .55).normalize(), len * .95, tilt * .3, r, .035) : P && P.form === 2 ? archPath(root, a, d, len, tilt, r) : stemPath(root, a, d, len, tilt, r, st.f.filler ? .04 : .075), tip = curve.getPointAt(1), tg = curve.getTangentAt(1);
   const sample = (t) => { const u = curve.tin + t * (1 - curve.tin); return { p: curve.getPointAt(u), tg: curve.getTangentAt(u) }; };   // t 只数口外那段
   if (st.f.filler) {
     g.add(stemMesh(curve, .0045, .0025, st.seed % 2 ? TWIG_C : STEM_C));
@@ -791,6 +870,26 @@ function build(st) {
     const head = capitulum(Hy.colorsOf(st.f), P.scale, st.seed, 1.05 + r() * .25, P); head.position.copy(tip);
     faceHead(head, tg, r, .15, .6, .38);   // 头状也低头
     calyx(P.scale, head); g.add(head);
+  } else if (fy) {
+    /* 风屿花（送人的花）：细茎，下面两片细长叶，梢上一朵小花低头侧脸，近梢处一两根细梗各挑一个小苞；风一吹轻轻摆，比秋晃晃小、慢 */
+    const G = Hy.gradOf(st.f), s0 = P.scale;
+    g.add(stemMesh(curve, .0036, .0021, '#7d9a62'));
+    for (const [t, ang, sz] of [[.1 + r() * .05, r() * 6.28, .95], [.3 + r() * .06, 0, .75]]) { const { p, tg } = sample(t); hangLeaf(g, leafGeo({ L: .18, W: .022, kind: 'lance', seed: st.seed + Math.round(t * 50) }), '#7c9f66', p, tg, ang || r() * 6.28 + 2.6, sz, .5); }
+    const nb = 1 + (r() < .6 ? 1 : 0);
+    for (let i = 0; i < nb; i++) {
+      const { p, tg: tt } = sample(.72 + i * .1), side = new THREE.Vector3().crossVectors(tt, UP).normalize().multiplyScalar(i % 2 ? 1 : -1), dd = tt.clone().lerp(side, .65).normalize();
+      const c2 = bend(p, dd, .07 - i * .015, .9, r, .03); g.add(stemMesh(c2, .0017, .0012, '#86a36c'));
+      const b = fyBud(G, s0 * (1 - i * .2), st.seed + i), bt = c2.getTangentAt(1).lerp(new THREE.Vector3(0, -1, 0), .35).normalize();
+      b.position.copy(c2.getPointAt(1)); b.quaternion.setFromUnitVectors(UP, bt); g.add(b);
+    }
+    const head = fengyu(G, s0, st.seed, P.n); head.position.copy(tip); st.fyHead = head;
+    /* 朝向自己定，不走 faceHead：脸往外侧（左边的枝朝左、右边的朝右）、低一点头，不正对着看的人 */
+    const sg = Math.cos(st.phi) >= 0 ? 1 : -1;
+    const aim = tg.clone().add(new THREE.Vector3(sg * .6 * (.8 + r() * .4), -.5, .5)).normalize();
+    head.quaternion.setFromUnitVectors(UP, aim); head.rotateY(r() * 6.28);
+    g.add(head);
+    /* 摆幅比秋晃晃小，看得出在轻轻晃；速度照旧，sin 摆完回原位 */
+    st.sway = { ph: r() * 6.28, amp: .02 + r() * .008, sp: .5 + r() * .15, ax: new THREE.Vector3(Math.cos(st.phi + 1.2), 0, Math.sin(st.phi + 1.2)).normalize() };
   } else if (P.form === 7) {
     /* 风花（秋晃晃）：茎很长很细、细到像要断，花头微低；叶在下面三出裂（一处长三片小叶）；整株挂在口上，风一吹轻轻晃（见 sway） */
     g.add(stemMesh(curve, .0048, .0026, '#7a9450'));
@@ -826,7 +925,7 @@ function build(st) {
   }
   const hit = new THREE.Mesh(new THREE.SphereGeometry(.09, 8, 6), new THREE.MeshBasicMaterial({ visible: false })); hit.position.copy(tip); hit.userData.noLine = true; hit.userData.st = st; g.add(hit);
   const ring = new THREE.Mesh(new THREE.TorusGeometry(.085, .005, 6, 32), mat('#9f3726')); ring.position.copy(tip); ring.quaternion.setFromUnitVectors(UP, d); ring.rotateX(Math.PI / 2); ring.visible = st === sel; ring.userData.noLine = true; g.add(ring);
-  outline(g, { w: .003 }); shadowAll(g);
+  outline(g, { w: .003 }); shadowAll(g); g.traverse((o) => { if (o.userData.noRecv) o.receiveShadow = false; });   /* 风屿花的瓣不收影子（noRecv） */
   /* 整株挂在口上那一点（obj 在口，g 退回原点），风花摇起来就是转 obj */
   const obj = new THREE.Group(); obj.position.copy(a); g.position.copy(a).negate(); obj.add(g);
   st.obj = obj; st.hit = hit; st.ring = ring; S.add(obj); dirty = true;
