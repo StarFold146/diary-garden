@@ -8,11 +8,13 @@ const put = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catc
 
 /* —— 剪花：园子里满三天、不满十四天的能剪（野花不算），剪了记 f.cut（剪的时间），日记照旧留着；
    剪下来的在插花台的花桶里放七天，过了就蔫了。插花台的花篮、园子的卡片、💐 一览都按这一条 ——
-   wild 野花 / young 还在长 / ok 能剪了 / old 没剪谢在地里了 / cut 在花桶里 / gone 剪下来放蔫了 */
+   wild 野花 / young 还在长 / ok 能剪了 / old 没剪谢在地里了 / cut 在花桶里 / gone 剪下来放蔫了 / used 插进瓶里存下来了
+   used：插花台存瓶（存成图、摆到园子）时给用到的花记 f.vased（存的时间），从此不回花桶，卖了那瓶也不退。
+   排在 gone 前面，免得过了七天被算成放蔫了。以前存过瓶、没有 vased 的老花照旧按 cut 算 */
 const CUT_DAY = 86400e3;
 export const CUT_FROM = 3, CUT_TILL = 14, BUCKET_DAYS = 7;
 export const cutState = (f, now = Date.now()) => f.wild ? 'wild'
-  : f.cut ? (now - f.cut < BUCKET_DAYS * CUT_DAY ? 'cut' : 'gone')
+  : f.cut ? (f.vased ? 'used' : now - f.cut < BUCKET_DAYS * CUT_DAY ? 'cut' : 'gone')
   : now - f.at < CUT_FROM * CUT_DAY ? 'young' : now - f.at >= CUT_TILL * CUT_DAY ? 'old' : 'ok';
 /* 离下一步还有几天（向上取整）：young 到能剪、ok 到谢、cut 到蔫 */
 export const cutDaysLeft = (f, now = Date.now()) => {

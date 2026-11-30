@@ -290,7 +290,7 @@ $('#cPost').onclick = async () => {
   await pcDraw(v); $('#card').hidden = true; $('#post').hidden = false;
 };
 // ---------- 剪花：满三天能剪，剪下来放进插花台的花桶，七天内能插；不剪的照旧在地里谢。剪了日记还在，地里剩一截茬 ----------
-const CUT_LABEL = { young: '还 在 长', old: '已 经 谢 了', gone: '已 经 蔫 了', ok: '剪 下 来', cut: '去 插' };
+const CUT_LABEL = { young: '还 在 长', old: '已 经 谢 了', gone: '已 经 蔫 了', ok: '剪 下 来', cut: '去 插', used: '插 进 瓶 里 了' };   /* used：插进瓶里存过了（day.js cutState） */
 function cutBtnState(f) { const st = Day.cutState(f), b = $('#cCut'); b.hidden = st === 'wild'; b.disabled = !(st === 'ok' || st === 'cut'); b.textContent = CUT_LABEL[st] || ''; }
 async function gardenList() { const l = await store.all(); await VB.migrateCuts(l, store.put); cutBadge(l); return l; }
 function cutBadge(l) { $('#cutBtn').classList.toggle('dot', l.some((f) => Day.cutState(f) === 'ok')); }

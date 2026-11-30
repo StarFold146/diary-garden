@@ -1010,6 +1010,25 @@ function fillPanel() {
 }
 $('#pull').onclick = () => { if (sel) { removeStem(sel); toast('拔出来了'); } };
 
+/* 存瓶就把花从花桶里拿走：存成图、摆到园子都走这儿，
+   给台上用到的、花园库里剪过的花记 f.vased（存的时间），day.js 的 cutState 就把它算成 used，花篮、💐 一览、园子卡片都不再列。
+   只认花园库里真有、剪过、还没记过的：配叶、样例、园子里配出来的那排（id 不在库里，照旧无限）都碰不到。
+   「接着插」搬回台上的花早记过了，再存一次跳过它，不拦也不丢；从那瓶里拔掉一枝再存，那枝也不回花桶。卖瓶不退。
+   只插到台上、没存，不算用掉 */
+async function markVased(sts) {
+  const ids = new Set(sts.filter((s) => !s.f.filler && !s.f.sample).map((s) => s.f.id)); if (!ids.size) return 0;
+  const now = Date.now(), done = new Set();
+  for (const f of await readFlowers()) {
+    if (!ids.has(f.id) || !f.cut || f.vased) continue;
+    f.vased = now;
+    if (await putFlower(f)) done.add(f.id);
+  }
+  /* 花篮里这几颗当场拿掉（台上那几枝不动） */
+  pool = pool.filter((f) => !done.has(f.id));
+  document.querySelectorAll('#flowers button').forEach((b) => { if (done.has(b.dataset.id)) b.remove(); });
+  return done.size;
+}
+
 /* 摆到店里：存进自己的库，版本 1 定死，以后别升 */
 function vaseDb() { return new Promise((ok, no) => { const r = indexedDB.open('diarytown-vase', 1); r.onupgradeneeded = () => { if (!r.result.objectStoreNames.contains('vases')) r.result.createObjectStore('vases', { keyPath: 'id' }); }; r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); }
 $('#save').onclick = async () => {
@@ -1022,13 +1041,19 @@ $('#save').onclick = async () => {
     /* 摆进园子：找空花位（起步两个），满了就先收在库里 */
     const put = Day.placeVase({ id: rec.id, vase: rec.vase, at: rec.at, colors: rec.stems.map((s) => s.filler ? 'leaf' : Hy.hexOf(Hy.genesOf({ species: s.species }))), species: rec.stems.map((s) => s.species) });   /* species 给杂交认爸妈 */
     toast(put ? `摆到园子里了，第 ${put.slot + 1} 个花位` : `园子里 ${Day.vaseSlots()} 个花位都摆满了，这盆先收着`);
+    /* 存上了才从花桶里拿走（见 markVased） */
+    await markVased(stems);
   } catch (e) { toast('没存上'); }
 };
 $('#png').onclick = async () => {
   select(null); LOOK.render(S, CAM);
   const url = R.domElement.toDataURL('image/png'), blob = await (await fetch(url)).blob(), file = new File([blob], '插花.png', { type: 'image/png' });
-  try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); return; } } catch (e) { if (e.name === 'AbortError') return; }
-  const a = document.createElement('a'); a.href = url; a.download = '插花.png'; a.click();
+  /* 分享面板里点了取消就不算存，花还在花桶里 */
+  let shared = false;
+  try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file] }); shared = true; } } catch (e) { if (e.name === 'AbortError') return; }
+  if (!shared) { const a = document.createElement('a'); a.href = url; a.download = '插花.png'; a.click(); }
+  /* 存成图也算存了一瓶，用到的花从花桶里拿走（见 markVased） */
+  await markVased(stems);
 };
 
 // ---------- 花谱：摆进园子的每一盆都在 diarytown-vase 库里（花器、每枝的花、方位、斜度、长短、种子），
@@ -1157,7 +1182,7 @@ $('#viewClose').onclick = closeView;
   if (cutId) {
     const b = [...document.querySelectorAll('#flowers button')].find((x) => x.dataset.id === cutId);
     if (b && pool.some((f) => f.id === cutId)) { b.click(); b.scrollIntoView({ block: 'nearest', inline: 'center' }); b.classList.add('cut'); setTimeout(() => b.classList.remove('cut'), 1600); toast('剪下来了'); }
-    else toast('这朵现在剪不了');
+    else toast(all.some((f) => f.id === cutId && Day.cutState(f, now) === 'used') ? '这朵已经插进瓶里了' : '这朵现在剪不了');   /* 插进瓶里存过的（used）换一句 */
     const u = new URL(location.href); u.searchParams.delete('cut'); history.replaceState(null, '', u.pathname + u.search + u.hash);
   }
   /* 园子里点一盆跳过来：?view=那盆的 id，直接近看 */
