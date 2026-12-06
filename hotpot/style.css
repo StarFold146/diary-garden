@@ -1,0 +1,31 @@
+:root{
+  --wall:#8a5a30; --ink:#4b4248; --mute:#8a7e75; --line:#ddd3c7;
+  --card:#f7f1e7; --btn:#4b3a33; --btnInk:#f7f1e7;
+}
+html,body{margin:0;height:100%;overflow:hidden;background:var(--wall);color:var(--ink);
+  font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  -webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;-webkit-touch-callout:none;overscroll-behavior:none}
+#cv{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;display:block;touch-action:none}
+
+#panel{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
+  background:rgba(70,32,10,.3);padding:16px;box-sizing:border-box}
+#panel[hidden]{display:none}
+#card{width:min(300px,100%);background:var(--card);border-radius:14px;padding:26px 22px 20px;box-sizing:border-box;
+  box-shadow:0 10px 30px rgba(0,0,0,.35);animation:in .22s ease-out;
+  max-height:100%;overflow-y:auto;-webkit-overflow-scrolling:touch}
+@keyframes in{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+#card h1{margin:0 0 4px;font-size:22px;font-weight:600;letter-spacing:.12em}
+#card h2{margin:0 0 14px;font-size:17px;font-weight:600;letter-spacing:.06em}
+#card .sub{margin:0 0 20px;font-size:13px;color:var(--mute);line-height:1.7}
+#card .rows{margin:0 0 18px;padding:0;list-style:none}
+#card .rows li{display:flex;justify-content:space-between;align-items:baseline;padding:9px 0;border-bottom:1px solid var(--line);font-size:14px}
+#card .rows li:last-child{border-bottom:0}
+#card .rows b{font-size:16px;font-weight:600}
+#card .rows .big b{font-size:20px}
+#card .btns{display:flex;gap:10px;margin-top:6px}
+#card button{flex:1;min-height:46px;border-radius:10px;border:0;font:inherit;font-size:15px;cursor:pointer;
+  background:var(--btn);color:var(--btnInk);letter-spacing:.06em}
+#card button:active{transform:translateY(1px)}
+#card .steps{margin:0 0 14px;padding-left:1.4em;font-size:14px;line-height:1.9}
+
+#card button.ghost{background:transparent;color:var(--btn);box-shadow:inset 0 0 0 1.5px var(--btn)}
